@@ -277,9 +277,30 @@
       .then(function(r){return r.json().then(function(d){
         if(!r.ok)throw new Error(d.error||("HTTP "+r.status)); return d;});})
       .then(function(d){step(4);
-        msg.innerHTML='Saved ✓ — <a href="/">go to your dashboard</a>';})
+        msg.innerHTML='Saved ✓ — <a href="/">go to your dashboard</a>';
+        german(msg);})
       .catch(function(e){msg.textContent="";err.textContent=e.message;});
   });
+  // German tailoring needs a German master. Make it from the one just saved,
+  // unless there is a current one already; one written by hand is never
+  // replaced. The dashboard works meanwhile, and tailoring in German makes it
+  // anyway if this fails.
+  function german(msg){
+    var note=document.createElement("div");note.className="muted";
+    note.innerHTML='<span class="spin"></span>Making your German resume from this one, '+
+      'for jobs you tailor in German — a minute or two…';
+    msg.parentNode.appendChild(note);
+    fetch("/api/profile/translate",{method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({language:"de",only_if_needed:true,backend:selected})})
+      .then(function(r){return r.json().then(function(d){
+        if(!r.ok)throw new Error(d.error||("HTTP "+r.status)); return d;});})
+      .then(function(d){
+        note.textContent=d.made?"German resume ready ✓ ("+d.file+"). Check it on the Profile page."
+          :"German resume: keeping your "+d.german.file+".";})
+      .catch(function(e){note.textContent="The German resume could not be made yet ("+
+        e.message+"). It is made the first time you tailor in German, or from the Profile page.";});
+  }
 })();
 </script>
 {% endblock %}

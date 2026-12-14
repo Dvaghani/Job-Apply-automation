@@ -117,7 +117,7 @@ def test_jobs_lists_approved_work_with_scores(client, config, tmp_path):
     assert len(jobs) == 1
     assert jobs[0]["score"] == 82
     assert jobs[0]["reason"] == "strong overlap"
-    assert sorted(jobs[0]["documents"]) == ["NOTES.md", "resume.html", "resume.pdf"]
+    assert sorted(jobs[0]["documents"]) == ["notes.md", "resume.pdf"]
 
 
 def test_an_untailored_job_lists_no_documents(client, config, tmp_path):
@@ -202,11 +202,12 @@ def test_a_document_is_served(client, config, tmp_path):
 
 def test_the_dashboard_serves_documents_without_a_token(client, config, tmp_path):
     fp = seed(config, tmp_path)
-    assert client.get(f"/doc/{fp}/NOTES.md").status_code == 200
+    assert client.get(f"/doc/{fp}/notes.md").status_code == 200
 
 
 @pytest.mark.parametrize("name", [
     "../../config.yaml", "..%2f..%2fconfig.yaml", "secrets.txt", "resume.pdf.bak",
+    ".work/resume.html", "resume.html",
 ])
 def test_only_allowlisted_names_are_served(client, config, tmp_path, name):
     fp = seed(config, tmp_path)

@@ -30,6 +30,43 @@
   </div>
 </div>
 
+<h2>Personal website</h2>
+<div class="card">
+  <label for="website" style="color:var(--muted);font-size:13.5px">Printed next to your
+    email and phone on every resume, English and German. Leave it empty to show none.</label>
+  <form id="website-form" style="display:flex;gap:10px;margin-top:10px">
+    <input type="text" inputmode="url" id="website" maxlength="300" style="flex:1;min-width:0"
+      value="{{ b.url or '' }}" placeholder="https://yourname.dev">
+    <button class="yes" id="website-save">Save</button>
+  </form>
+  <div role="status"><span class="okmsg" id="website-msg"></span>
+    <span class="err" id="website-err"></span></div>
+</div>
+
+<h2>German resume</h2>
+<div class="card" id="german">
+  <p style="color:var(--muted);font-size:13.5px;margin-top:0" id="german-state">
+  {% if not german.exists %}
+    <b style="color:var(--ink)">None yet.</b> Tailoring in German needs one. Make it from your
+    English resume here, or it is made the first time you tailor a job in German.
+  {% elif german.translated and german.stale %}
+    <b style="color:var(--ink)">Out of date.</b> {{ german.file }} was translated from your English
+    resume before its last change. It is translated again the next time you tailor in German, or now.
+  {% elif german.translated %}
+    <b style="color:var(--ink)">{{ german.file }}</b>, translated from your English resume.
+    Edit that file to change the wording; it is replaced only if you press the button below
+    or change your English resume.
+  {% else %}
+    <b style="color:var(--ink)">{{ german.file }}</b>, written by you. It is never replaced
+    by itself; the button below replaces it with a translation of your English resume
+    (yours is kept as {{ german.file }}.bak).
+  {% endif %}</p>
+  <button class="{{ 'yes' if not german.exists or german.stale }}" id="german-make">
+    {{ 'Create German resume from English' if not german.exists else 'Translate English resume again' }}</button>
+  <div role="status"><span class="okmsg" id="german-msg"></span>
+    <span class="err" id="german-err"></span></div>
+</div>
+
 <h2>Experience</h2>
 {% for w in resume.work or [] %}
 <div class="card"><b>{{ w.position }}</b> — {{ w.name }}
@@ -61,6 +98,47 @@
      <span class="okmsg" id="msg"></span> <span class="err" id="err"></span></p>
 </div>
 <script>
+document.getElementById("german-make").addEventListener("click",function(){
+  var btn=this,msg=document.getElementById("german-msg"),err=document.getElementById("german-err");
+  {% if german.exists and not german.translated %}
+  if(!confirm("Replace your own {{ german.file }} with a translation of your English resume? "+
+      "Yours is kept as {{ german.file }}.bak."))return;
+  {% endif %}
+  btn.disabled=true;err.textContent="";
+  msg.textContent="Translating your resume into German… this takes a minute or two.";
+  fetch("/api/profile/translate",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({language:"de"})})
+    .then(function(r){return r.json().then(function(d){
+      if(!r.ok)throw new Error(d.error||("HTTP "+r.status));return d;});})
+    .then(function(d){
+      msg.textContent="Saved ✓ "+d.file+", translated with "+d.backend+"."+
+        (d.kept_in_english.length?" "+d.kept_in_english.length+
+          " line(s) kept in English because a number changed in translation.":"");
+      document.getElementById("german-state").textContent=
+        d.file+", translated from your English resume. Edit that file to change the wording.";
+      btn.textContent="Translate English resume again";btn.className="";})
+    .catch(function(e){msg.textContent="";err.textContent=e.message;})
+    .then(function(){btn.disabled=false;});
+});
+document.getElementById("website-form").addEventListener("submit",function(ev){
+  ev.preventDefault();
+  var box=document.getElementById("website"),json=document.getElementById("json"),
+      msg=document.getElementById("website-msg"),err=document.getElementById("website-err"),
+      btn=document.getElementById("website-save");
+  msg.textContent="";err.textContent="";btn.disabled=true;
+  fetch("/api/profile/website",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({website:box.value})})
+    .then(function(r){return r.json().then(function(d){
+      if(!r.ok)throw new Error(d.error||("HTTP "+r.status));return d;});})
+    .then(function(d){
+      box.value=d.website;
+      // Keep the editor below in step, or saving it would undo this.
+      try{var data=JSON.parse(json.value);data.basics.url=d.website;
+        json.value=JSON.stringify(data,null,2);}catch(e){/* half-edited: left alone */}
+      msg.textContent="Saved in "+d.written.join(" and ")+". The next resume you tailor will show it.";})
+    .catch(function(e){err.textContent=e.message;})
+    .then(function(){btn.disabled=false;});
+});
 document.getElementById("save").addEventListener("click",function(){
   var msg=document.getElementById("msg"),err=document.getElementById("err");
   msg.textContent="";err.textContent="";

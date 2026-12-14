@@ -303,6 +303,28 @@ def role_bullet_groups(role: Role, bullets: list) -> list[tuple[str, list]]:
     return list(grouped.items())
 
 
+def contact_links(basics: dict) -> list[dict]:
+    """The personal website, then the profiles, as {"network", "url"}.
+
+    An address typed without its scheme gets one: a PDF link to
+    "github.com/x" opens as a file beside the PDF, not as a website. One
+    listed both as the website and as a profile is shown once.
+    """
+    entries = [{"network": "Website", "url": basics.get("url")}]
+    entries += [p for p in basics.get("profiles") or [] if isinstance(p, dict)]
+    links: dict[str, dict] = {}
+    for entry in entries:
+        url = str(entry.get("url") or "").strip()
+        if not url:
+            continue
+        if not re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
+            url = "https://" + url.lstrip("/")
+        link = {"network": str(entry.get("network") or "").strip(), "url": url}
+        # The profile's own entry wins, for its name and icon.
+        links[_display_url(url).casefold()] = link
+    return list(links.values())
+
+
 def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
     """Render a tailored resume to Markdown.
 
@@ -318,14 +340,12 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
     city = ", ".join(x for x in [loc.get("city"), loc.get("region")] if x)
     if city:
         contact.append(city)
-    for profile in b.get("profiles") or []:
-        url = profile.get("url")
-        if not url:
-            continue
+    for profile in contact_links(b):
+        url = profile["url"]
         # Labeled as plain text, never an icon or a bare unlabeled URL —
         # an ATS parser (and a human skimming) should be able to tell
         # LinkedIn from GitHub from the text alone, no image involved.
-        network = profile.get("network", "").strip()
+        network = profile["network"]
         contact.append(f"{network}: {url}" if network else url)
     contact = [c for c in contact if c]
     if contact:
@@ -798,7 +818,10 @@ def _display_url(url: str) -> str:
 
 
 # Each network's icon; anything else gets a plain link symbol.
-_PROFILE_ICONS = {"linkedin": r"\faLinkedin", "xing": r"\faXing", "github": r"\faGithub"}
+_PROFILE_ICONS = {
+    "linkedin": r"\faLinkedin", "xing": r"\faXing", "github": r"\faGithub",
+    "website": r"\faGlobe",
+}
 
 # Side of the square headshot and the gap to its left, as FlowCV sets them.
 _PHOTO_SIZE = "97.5pt"
@@ -807,12 +830,8 @@ _PHOTO_GAP = "14pt"
 
 def _profile_link(profile: dict) -> str:
     """The profile URL behind its network's icon, linked."""
-    url = (profile.get("url") or "").strip()
-    if not url:
-        return ""
-    icon = _PROFILE_ICONS.get(
-        (profile.get("network") or "").strip().lower(), r"\faLink"
-    )
+    url = profile["url"]
+    icon = _PROFILE_ICONS.get(profile["network"].lower(), r"\faLink")
     shown = latex_escape(_display_url(url))
     return f"\\contactItem{{{icon}}}{{\\href{{{latex_escape(url)}}}{{{shown}}}}}"
 
@@ -836,7 +855,7 @@ def _latex_header(resume: Resume) -> list[str]:
     )
     if where:
         contact.append(f"\\contactItem{{\\faMapMarker*}}{{{latex_escape(where)}}}")
-    contact += [link for link in (_profile_link(p) for p in b.get("profiles") or []) if link]
+    contact += [_profile_link(link) for link in contact_links(b)]
 
     left = [
         r"\raggedright",

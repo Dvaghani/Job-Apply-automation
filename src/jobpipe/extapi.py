@@ -27,6 +27,7 @@ from flask import jsonify, request, send_file
 
 from . import applicant as applicant_mod
 from . import autofill, db
+from . import folder as folder_mod
 from .config import Config
 from .models import STATUS_APPROVED
 
@@ -37,30 +38,13 @@ TOKEN_FILE = ".jobpipe-token"
 # The only filenames ever served out of an application folder. An allowlist
 # rather than sanitising whatever arrived: the request picks from this, it
 # does not describe a path.
-# Markdown is served as plain text on purpose: browsers download text/markdown
-# instead of showing it, and the point of these links is to read the thing
-# without leaving the page.
-_TYPES = {
-    "pdf": "application/pdf",
-    "html": "text/html; charset=utf-8",
-    "md": "text/plain; charset=utf-8",
-    "tex": "text/plain; charset=utf-8",
-}
-
-# The same documents per output language: resume.pdf and resume.de.pdf both
-# need serving, and both need to stay on the allowlist rather than the
-# language becoming part of a path the request controls. The .tex is the
-# source the PDF was built from — served so it can be read or downloaded and
-# recompiled, same as the rest.
+# The only names a request can ask for. Markdown is served as plain text on
+# purpose: browsers download text/markdown instead of showing it, and the
+# point of these links is to read the thing without leaving the page.
 SERVABLE = {
-    f"{stem}{suffix}.{ext}": _TYPES[ext]
-    for suffix in ("", ".de")
-    for stem, ext in [
-        ("resume", "pdf"), ("resume", "html"), ("resume", "md"),
-        ("resume", "tex"),
-        ("cover-letter", "pdf"), ("cover-letter", "html"), ("cover-letter", "md"),
-        ("NOTES", "md"),
-    ]
+    folder_mod.RESUME_PDF: "application/pdf",
+    folder_mod.COVER_PDF: "application/pdf",
+    folder_mod.NOTES: "text/plain; charset=utf-8",
 }
 
 
@@ -91,7 +75,10 @@ def job_folder(row) -> Path | None:
     if not row or not row["output_dir"]:
         return None
     folder = Path(str(row["output_dir"]).replace("\\", "/"))
-    return folder if folder.is_dir() else None
+    if not folder.is_dir():
+        return None
+    folder_mod.work_dir(folder)  # sorts out one made before `.work` existed
+    return folder
 
 
 def servable_path(row, name: str) -> Path | None:

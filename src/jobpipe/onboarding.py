@@ -21,19 +21,26 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, Field
 
 from . import llm
-from .config import canonical_backend
+from .config import ConfigError, canonical_backend
+from .resume import SUBJECT
+
+log = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_TEXT_CHARS = 60_000
+MAX_LINKS = 30
 SUPPORTED = (".pdf", ".docx", ".txt", ".md", ".json")
 
 
@@ -90,6 +97,32 @@ def first_available(config=None) -> str | None:
 
 # -- text extraction -------------------------------------------------------
 
+def _pdf_links(reader) -> list[str]:
+    """The addresses behind a PDF's clickable text."""
+    found = []
+    for page in reader.pages:
+        for note in page.get("/Annots") or []:
+            action = note.get_object().get("/A")
+            uri = action.get_object().get("/URI") if action is not None else None
+            if uri is not None:
+                found.append(str(uri))
+    return found
+
+
+def _with_links(text: str, links: list[str]) -> str:
+    """The text, plus the web links it does not spell out.
+
+    A resume often prints "Portfolio" and keeps the address in the link, so
+    the text alone would lose the candidate's website.
+    """
+    web = [u.strip() for u in links if re.match(r"https?://\S+$", u.strip(), re.I)]
+    new = [u for u in dict.fromkeys(web)
+           if re.sub(r"^https?://(www\.)?|/$", "", u) not in text][:MAX_LINKS]
+    if not new:
+        return text
+    return text + "\n\nLinks behind clickable text in this document:\n" + "\n".join(new)
+
+
 def extract_text(filename: str, data: bytes) -> str:
     suffix = Path(filename or "").suffix.lower()
     if suffix not in SUPPORTED:
@@ -99,6 +132,7 @@ def extract_text(filename: str, data: bytes) -> str:
         )
     if len(data) > MAX_UPLOAD_BYTES:
         raise OnboardingError("That file is over 10 MB — a resume should not be.")
+    links: list[str] = []
 
     if suffix == ".pdf":
         try:
@@ -112,6 +146,10 @@ def extract_text(filename: str, data: bytes) -> str:
             text = "\n".join((page.extract_text() or "") for page in reader.pages)
         except Exception as exc:
             raise OnboardingError(f"Could not read that PDF: {exc}") from exc
+        try:
+            links = _pdf_links(reader)
+        except Exception as exc:  # a malformed link must not cost the resume
+            log.warning("could not read the links in that PDF: %s", exc)
     elif suffix == ".docx":
         try:
             import docx
@@ -126,6 +164,8 @@ def extract_text(filename: str, data: bytes) -> str:
             for table in document.tables:
                 for row in table.rows:
                     lines.append(" | ".join(cell.text for cell in row.cells))
+            links = [rel.target_ref for rel in document.part.rels.values()
+                     if rel.reltype.endswith("/hyperlink")]
             text = "\n".join(lines)
         except Exception as exc:
             raise OnboardingError(f"Could not read that DOCX: {exc}") from exc
@@ -138,7 +178,7 @@ def extract_text(filename: str, data: bytes) -> str:
             "Almost no text came out of that file. If it is a scanned PDF, "
             "paste the resume text instead."
         )
-    return text[:MAX_TEXT_CHARS]
+    return _with_links(text[:MAX_TEXT_CHARS], links)
 
 
 # -- the shape the model must return (JSON Resume) -------------------------
@@ -148,10 +188,18 @@ class Basics(BaseModel):
     label: str = Field(default="", description="Headline / current title")
     email: str = ""
     phone: str = ""
-    url: str = ""
+    url: str = Field(
+        default="",
+        description="The candidate's own website or portfolio, e.g. "
+        "https://name.dev or https://name.github.io. Empty if there is none. "
+        "Never a LinkedIn, Xing or GitHub profile, an employer or a project",
+    )
     summary: str = ""
     location: dict = Field(default_factory=dict)
-    profiles: list[dict] = Field(default_factory=list)
+    profiles: list[dict] = Field(
+        default_factory=list,
+        description='LinkedIn, Xing, GitHub and similar, each {"network", "url"}',
+    )
 
 
 class WorkEntry(BaseModel):
@@ -232,7 +280,12 @@ def parse_resume_text(backend, text: str) -> dict:
         ParsedResume,
         max_tokens=12000,
     )
-    return parsed.model_dump()
+    result = parsed.model_dump()
+    try:
+        result["basics"]["url"] = normal_website(result["basics"]["url"])
+    except OnboardingError:  # "none", "n/a": the review page shows it empty
+        result["basics"]["url"] = ""
+    return result
 
 
 def backend_for(config, backend_id: str | None):
@@ -382,6 +435,7 @@ def save_resume(config, resume: dict) -> dict:
         )
     # Validate through the same shape the parser returns.
     resume = ParsedResume.model_validate(resume).model_dump()
+    resume["basics"]["url"] = normal_website(resume["basics"]["url"])
 
     written = []
     resume_path = Path(config.resume_path)
@@ -404,6 +458,55 @@ def save_resume(config, resume: dict) -> dict:
         written.append(str(applicant_path))
 
     return {"ok": True, "written": written, "resume": resume}
+
+
+def normal_website(raw) -> str:
+    """The address as a resume should link it, or an OnboardingError."""
+    url = str(raw or "").strip()
+    if not url:
+        return ""
+    if "://" not in url:
+        url = "https://" + url
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        host = ""
+    if "." not in host.strip(".") or parts.scheme not in ("http", "https") \
+            or re.search(r"\s", url) or len(url) > 300:
+        raise OnboardingError("The website is not a web address like https://yourname.dev")
+    return url
+
+
+def save_website(config, raw) -> dict:
+    """Put the personal website into every master resume there is.
+
+    Only that one field changes, so a German master keeps its own text and
+    neither file loses anything the upload form does not know about.
+    """
+    url = normal_website(raw)
+    paths = [Path(config.resume_path)]
+    for language in SUBJECT:
+        try:
+            path = Path(config.resume_for(language))
+        except ConfigError:
+            continue  # no master in that language
+        if path not in paths and path.exists():
+            paths.append(path)
+
+    masters = []
+    for path in paths:  # read them all first: one bad file changes none
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise OnboardingError(f"Could not read {path.name}: {exc}") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("basics"), dict):
+            raise OnboardingError(f"{path.name} has no contact details to add it to")
+        masters.append((path, data))
+    for path, data in masters:
+        data["basics"]["url"] = url
+        _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    return {"website": url, "written": [path.name for path, _ in masters]}
 
 
 def is_onboarded(config) -> bool:

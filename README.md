@@ -482,6 +482,24 @@ a human decision on every application, with the boring 80% already removed.
 Re-ingesting never overwrites an existing row, so a rejected job stays
 rejected and a score you already paid for is never recomputed.
 
+**Your website.** It is read from the resume you upload, also when it is only a
+link behind a word like "Portfolio"; without one, none is printed. To add or
+change it, use **Personal website** on the Profile page. It is saved in every master resume you have and printed beside your email on each
+resume tailored from then on; `jobpipe rerender` adds it to finished ones
+without a model call.
+
+**Skills before tailoring (optional).** Off by default so pressing **Tailor**
+starts right away with zero extra tokens. Turn on **Pick skills first** in the
+Tailor card to see the skills a posting asks for that your resume does not
+mention, since applicant tracking systems match words. Suggestions are matched
+locally first (instant, 0 tokens); press **Ask AI for more** if you want a
+compact model check, which is then cached for that job. Nothing is ticked for
+you: tick the ones you really have, type others into the box, or go on without
+any. They are printed as a group of their own in that job's resume, and listed
+in its notes.md. Your master stays as it is, and a bullet that claims to have
+*used* one is flagged like any other invention. **Tailor approved** and
+`jobpipe tailor` do not ask; they use what you chose for each job before.
+
 **Tailoring.** Every generated resume carries your master in full. For each
 job you approved, Claude reorders your bullets so the ones that matter for
 that posting come first, and rephrases each toward the posting's own
@@ -493,13 +511,20 @@ summary written for the posting, falling back to the master's own
 `basics.summary`. Output lands in `applications/<company>-<title>/`:
 
 ```
-resume.tex       tailored resume, LaTeX source
-resume.pdf       compiled from it — this is the one that gets uploaded
-resume.md        the same content as plain text, for reading the diff
-resume.html      the same again, and the PDF fallback when TeX is missing
-cover-letter.md  ~200 words, or omit with --no-cover-letter
-NOTES.md         matched keywords, honest gaps, and the verification result
+resume.pdf   the one that gets uploaded
+cover.pdf    ~200 words, or omit with --no-cover-letter
+notes.md     matched keywords, honest gaps, the verification result,
+             and the whole job description
 ```
+
+What those are built from (LaTeX, HTML, the editable letter) is in a hidden
+`.work` folder beside them. Folders made before this layout are sorted into it
+the first time they are opened.
+
+**Edit cover letter** on the dashboard opens the letter that was made, in the
+language it was made in. Change the text and press **Save** to rebuild
+`cover.pdf`. **Change with AI** rewrites it following your instruction;
+**Write from scratch** ignores it and starts over.
 
 **The resume is LaTeX.** `resume.tex` is written for every job and compiled
 with `pdflatex`; that PDF is what a form uploads and what the dashboard
@@ -511,7 +536,7 @@ icons, black section rules, no summary. It needs `texlive-opensans`,
 The .tex is generated, not hand-maintained — edit `resume.json` or the
 renderer in `src/jobpipe/resume.py` and regenerate. But it is a normal
 LaTeX file, so a one-off tweak before sending is just an edit and a
-`pdflatex resume.tex` in that folder.
+`pdflatex resume.tex` in `.work`.
 
 Without TeX installed nothing breaks: `write_outputs` falls back to
 rendering the HTML to PDF through Chromium, which is what it always did.
@@ -525,12 +550,15 @@ That needs a German master (`resume.de.json` beside `resume.json`, or
 `resume_paths:` in the config), and the reason is worth stating: projects,
 your thesis and your languages are copied from the master rather than
 rewritten by the model, so tailoring German output from an English master
-produces a half-English document. A missing German master is an error rather
-than a silent fallback.
+produces a half-English document. Without one, `jobpipe` translates your
+English master into `resume.de.json` automatically — right after onboarding,
+from the Profile page, or the first time you tailor in German — and reuses it
+from then on. Only visible text is translated (names, dates, URLs and tool
+keywords are untouched, and any line whose numbers change is kept in English).
+A `resume.de.json` you wrote by hand is never replaced automatically.
 
-Both languages live side by side in one folder — `resume.md` and
-`resume.de.md`, `resume.pdf` and `resume.de.pdf` — so generating one never
-overwrites the other.
+Both languages are kept in `.work`, so generating one never loses the other.
+`resume.pdf`, `cover.pdf` and `notes.md` are always the one made last.
 
 **One honest caveat about German.** Verification is weaker outside English,
 and the reason is grammatical rather than fixable. The vocabulary check works
@@ -542,7 +570,7 @@ In German the check falls back to shape alone — `AWS`, `ECU-TEST`,
 `HiL-Testergebnissen`. A fabricated technology whose name looks like an
 ordinary noun (`Kubernetes`) would not be caught. The number check, which
 catches the inflated-metric case that actually matters, is unchanged, and
-`NOTES.de.md` says all of this so it is never a silent downgrade.
+the German `notes.md` says all of this so it is never a silent downgrade.
 
 **Two pages.** A tailored resume is laid out to fit two, and the count is
 checked rather than hoped for: the page total is read out of the PDF after
@@ -579,7 +607,7 @@ bullet each rewrite came from, and every rewrite is checked back against it:
 - **Indices.** A cited bullet that doesn't exist is caught.
 - **Skills.** Every listed skill must be in the master.
 
-Anything unverifiable is written to `NOTES.md` under a header telling you to
+Anything unverifiable is written to `notes.md` under a header telling you to
 check it before sending, and logged as a warning. `--strict` exits non-zero if
 anything is flagged, so a cron can refuse to proceed silently.
 

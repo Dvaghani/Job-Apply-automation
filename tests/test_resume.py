@@ -707,3 +707,33 @@ def test_interests_and_arrows_reach_the_latex_resume(tmp_path):
     assert r"\section{Interests}" in out
     assert "hiking" in out and "cricket" in out
     assert r"SceneFlow $\rightarrow$ KITTI, $\approx$4°" in out
+
+
+def test_the_personal_website_is_printed_in_every_format(tmp_path):
+    data = json.loads(json.dumps(MASTER))
+    data["basics"]["url"] = "https://ada.github.io/"
+    data["basics"]["profiles"] = [
+        {"network": "GitHub", "url": "github.com/ada"}, {"network": "Xing"}]
+    path = tmp_path / "resume.json"
+    path.write_text(json.dumps(data))
+    master, tailored = load(path), T([R(0, [B(0, "Built a ledger.")])])
+    out = tex(master, tailored)
+    assert r"\contactItem{\faGlobe}{\href{https://ada.github.io/}{ada.github.io}}" in out
+    # Saved without a scheme, and still a link that opens.
+    assert r"\href{https://github.com/ada}{github.com/ada}" in out
+    assert out.index("faGlobe}{") < out.index("faGithub}{")
+    for text in (render_markdown(master, tailored), render_html(master, tailored)):
+        assert "Website: https://ada.github.io/" in text and "Xing" not in text
+
+
+def test_a_website_that_is_also_a_profile_is_printed_once():
+    links = resume.contact_links({
+        "url": "https://www.github.com/Ada/",
+        "profiles": [{"network": "GitHub", "url": "github.com/ada"}],
+    })
+    assert links == [{"network": "GitHub", "url": "https://github.com/ada"}]
+
+
+@pytest.mark.parametrize("basics", [{}, {"url": None, "profiles": None}, {"url": " "}])
+def test_no_website_prints_no_link(basics):
+    assert resume.contact_links(basics) == []

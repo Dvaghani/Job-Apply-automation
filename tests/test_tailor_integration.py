@@ -91,14 +91,14 @@ def test_honest_tailoring_writes_clean_output(setup, monkeypatch):
 
     out = db.get(conn, fp)["output_dir"]
     from pathlib import Path
-    notes = (Path(out) / "NOTES.md").read_text()
+    notes = (Path(out) / "notes.md").read_text()
     assert "No fabrication found" in notes
     assert "No Kubernetes administration" in notes      # gap surfaced
 
-    resume_md = (Path(out) / "resume.md").read_text()
+    resume_md = (Path(out) / ".work" / "resume.md").read_text()
     assert "2M transactions daily" in resume_md
     assert "Mentored" not in resume_md                  # bullet not selected
-    assert (Path(out) / "cover-letter.md").exists()
+    assert (Path(out) / ".work" / "cover-letter.md").exists()
 
 
 def test_fabricated_tailoring_is_flagged_not_silently_written(setup, monkeypatch):
@@ -110,7 +110,7 @@ def test_fabricated_tailoring_is_flagged_not_silently_written(setup, monkeypatch
     assert result["flagged"] == 1
 
     from pathlib import Path
-    notes = (Path(db.get(conn, fp)["output_dir"]) / "NOTES.md").read_text()
+    notes = (Path(db.get(conn, fp)["output_dir"]) / "notes.md").read_text()
     assert "Check each one before sending" in notes
     assert "20000000" in notes        # the inflated figure
     assert "Kubernetes" in notes      # the invented technology
@@ -235,9 +235,9 @@ def test_tailoring_state_is_saved_beside_the_documents(setup, monkeypatch):
     monkeypatch.setattr(tailor.llm, "build", lambda c: _FakeBackend())
     tailor.run(config, conn, [fp])
 
-    state = Path(db.get(conn, fp)["output_dir"]) / tailor.state_name("en")
+    state = Path(db.get(conn, fp)["output_dir"]) / ".work" / tailor.state_name("en")
     assert state.exists()
-    loaded = tailor.load_states(state.parent)
+    loaded = tailor.load_states(state.parent.parent)
     assert len(loaded) == 1
     tailoring, language = loaded[0]
     assert tailoring.summary == HONEST.summary
@@ -251,7 +251,7 @@ def test_rerender_rebuilds_without_calling_the_model(setup, monkeypatch):
     monkeypatch.setattr(tailor.llm, "build", lambda c: _FakeBackend())
     tailor.run(config, conn, [fp])
 
-    resume_md = Path(db.get(conn, fp)["output_dir"]) / "resume.md"
+    resume_md = Path(db.get(conn, fp)["output_dir"]) / ".work" / "resume.md"
     resume_md.write_text("clobbered", encoding="utf-8")
 
     def explode(*a, **k):
@@ -263,6 +263,20 @@ def test_rerender_rebuilds_without_calling_the_model(setup, monkeypatch):
     assert tailor.rerender(config, conn, [fp])["rerendered"] == 1
     assert "clobbered" not in resume_md.read_text(encoding="utf-8")
     assert HONEST.roles[0].bullets[0].text in resume_md.read_text(encoding="utf-8")
+
+
+def test_rerender_keeps_a_cover_letter_edited_since(setup, monkeypatch):
+    from pathlib import Path
+    config, conn, fp = setup
+    monkeypatch.setattr(tailor, "tailor_one", lambda *a, **k: HONEST)
+    monkeypatch.setattr(tailor.llm, "build", lambda c: _FakeBackend())
+    tailor.run(config, conn, [fp])
+    letter = Path(db.get(conn, fp)["output_dir"]) / ".work" / "cover-letter.md"
+    letter.write_text("Dear team,\n\nMy own words.\n", encoding="utf-8")
+
+    for _ in range(2):  # and it does not grow each time
+        assert tailor.rerender(config, conn, [fp])["rerendered"] == 1
+        assert letter.read_text(encoding="utf-8").strip() == "Dear team,\n\nMy own words."
 
 
 def test_rerender_refuses_a_tailoring_made_from_a_differently_shaped_master(
@@ -283,7 +297,7 @@ def test_rerender_refuses_a_tailoring_made_from_a_differently_shaped_master(
     })
     master.write_text(json.dumps(data), encoding="utf-8")
 
-    resume_md = Path(db.get(conn, fp)["output_dir"]) / "resume.md"
+    resume_md = Path(db.get(conn, fp)["output_dir"]) / ".work" / "resume.md"
     resume_md.write_text("untouched", encoding="utf-8")
     result = tailor.rerender(config, conn, [fp])
     assert result["rerendered"] == 0 and result["skipped"] == 1
@@ -298,7 +312,7 @@ def test_rerender_skips_an_application_with_no_saved_state(setup, monkeypatch):
     tailor.run(config, conn, [fp])
 
     # An application tailored before the state file existed.
-    (Path(db.get(conn, fp)["output_dir"]) / tailor.state_name("en")).unlink()
+    (Path(db.get(conn, fp)["output_dir"]) / ".work" / tailor.state_name("en")).unlink()
 
     result = tailor.rerender(config, conn, [fp])
     assert result == {"rerendered": 0, "skipped": 1, "failed": 0}
@@ -327,8 +341,8 @@ def test_each_language_keeps_its_own_saved_tailoring(setup, tmp_path):
     tailor.write_outputs(directory, resume, HONEST, row, [], language="en")
     tailor.write_outputs(directory, resume, FABRICATED, row, [], language="de")
 
-    assert (directory / tailor.state_name("en")).exists()
-    assert (directory / tailor.state_name("de")).exists()
+    assert (directory / ".work" / tailor.state_name("en")).exists()
+    assert (directory / ".work" / tailor.state_name("de")).exists()
     by_language = {lang: t for t, lang in tailor.load_states(directory)}
     assert set(by_language) == {"en", "de"}
     assert by_language["en"].summary == HONEST.summary

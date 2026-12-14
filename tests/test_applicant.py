@@ -204,38 +204,41 @@ def test_choose_option_returns_none_when_nothing_fits():
 
 # --- which cover letter gets attached -------------------------------------
 
+def made(folder, **files):
+    """An application folder from before `.work`: every file side by side."""
+    for name, content in files.items():
+        stem, _, ending = name.partition("__")
+        (folder / f"{stem.replace('_', '-')}.{ending.replace('_', '.')}").write_bytes(content)
+
+
 def test_the_pdf_cover_letter_is_preferred_over_markdown(tmp_path):
     """An upload field takes a document; .md is rejected outright."""
-    (tmp_path / "resume.pdf").write_bytes(b"%PDF")
-    (tmp_path / "cover-letter.md").write_text("x", encoding="utf-8")
-    (tmp_path / "cover-letter.pdf").write_bytes(b"%PDF")
+    made(tmp_path, resume__pdf=b"%PDF", cover_letter__md=b"x", cover_letter__pdf=b"%PDF")
     got = autofill.gather_attachments(tmp_path)
-    assert got["cover_letter"].name == "cover-letter.pdf"
+    assert got == {"resume": tmp_path / "resume.pdf", "cover_letter": tmp_path / "cover.pdf"}
 
 
 def test_markdown_is_still_attached_when_there_is_no_pdf(tmp_path):
-    """A folder generated before the PDF existed should attach something."""
-    (tmp_path / "cover-letter.md").write_text("x", encoding="utf-8")
-    got = autofill.gather_attachments(tmp_path)
-    assert got["cover_letter"].name == "cover-letter.md"
+    made(tmp_path, cover_letter__md=b"x")
+    assert autofill.gather_attachments(tmp_path)["cover_letter"].name == "cover-letter.md"
 
 
-def test_the_german_cover_letter_is_picked_for_a_german_application(tmp_path):
-    (tmp_path / "cover-letter.pdf").write_bytes(b"%PDF")
-    (tmp_path / "cover-letter.de.pdf").write_bytes(b"%PDF")
-    got = autofill.gather_attachments(tmp_path, language="de")
-    assert got["cover_letter"].name == "cover-letter.de.pdf"
+@pytest.mark.parametrize("language, expected", [("de", b"%PDF de"), ("en", b"%PDF en")])
+def test_the_letter_in_the_asked_language_is_attached(tmp_path, language, expected):
+    made(tmp_path, cover_letter__pdf=b"%PDF en", cover_letter__de_pdf=b"%PDF de")
+    got = autofill.gather_attachments(tmp_path, language=language)
+    assert got["cover_letter"].name == "cover.pdf"  # what an employer sees
+    assert got["cover_letter"].read_bytes() == expected
 
 
-def test_english_is_used_when_the_german_letter_was_never_generated(tmp_path):
-    (tmp_path / "cover-letter.pdf").write_bytes(b"%PDF")
-    got = autofill.gather_attachments(tmp_path, language="de")
-    assert got["cover_letter"].name == "cover-letter.pdf"
+@pytest.mark.parametrize("name, asked", [("resume__pdf", "de"), ("resume__de_pdf", "en")])
+def test_the_only_language_there_is_gets_attached(tmp_path, name, asked):
+    made(tmp_path, **{name: b"%PDF"})
+    assert autofill.gather_attachments(tmp_path, language=asked)["resume"].read_bytes() == b"%PDF"
 
 
 def test_a_german_pdf_beats_an_english_markdown(tmp_path):
     """Format decides before language: the .md would be rejected either way."""
-    (tmp_path / "cover-letter.md").write_text("x", encoding="utf-8")
-    (tmp_path / "cover-letter.de.pdf").write_bytes(b"%PDF")
+    made(tmp_path, cover_letter__md=b"x", cover_letter__de_pdf=b"%PDF")
     got = autofill.gather_attachments(tmp_path, language="de")
-    assert got["cover_letter"].name == "cover-letter.de.pdf"
+    assert got["cover_letter"].name == "cover.pdf"

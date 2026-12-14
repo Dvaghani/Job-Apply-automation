@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import folder
 from .applicant import Applicant
 from .fieldmap import classify, is_credential, is_eeo
 
@@ -47,12 +48,22 @@ def launch_chromium(playwright, headless: bool):
 
     Set that variable to a Chrome/Chromium binary to use an existing
     install instead of Playwright's bundled one — handy when the bundled
-    build doesn't match, or when you'd rather drive your own browser.
+    build doesn't match, or when you'd rather drive your own browser. Without
+    it, an installed Chrome stands in for a bundled build that was never
+    downloaded, which is how every fresh virtual environment starts.
     """
     executable = os.environ.get("JOBPIPE_CHROMIUM")
     if executable:
         return playwright.chromium.launch(headless=headless, executable_path=executable)
-    return playwright.chromium.launch(headless=headless)
+    try:
+        return playwright.chromium.launch(headless=headless)
+    except Exception as exc:
+        if "Executable doesn't exist" not in str(exc):
+            raise
+        try:
+            return playwright.chromium.launch(headless=headless, channel="chrome")
+        except Exception:
+            raise exc from None  # it says how to install the bundled one
 
 
 @dataclass
@@ -401,36 +412,34 @@ def gather_attachments(
     has: asking for German when only the English resume was ever generated
     should attach the English one rather than nothing at all.
     """
-    attachments: dict[str, Path] = {}
     if not output_dir or not output_dir.exists():
-        return attachments
+        return {}
 
-    suffixes = ["" if language == "en" else f".{language}", ""]
+    work = folder.work_dir(output_dir)
+    shown = folder.shown_language(output_dir) or "en"
+    for lang in (language, shown):
+        sfx = folder.suffix_for(lang)
+        pages = [work / f"{stem}{sfx}.html" for stem in ("resume", "cover-letter")]
+        missing = [p for p in pages if p.exists() and not p.with_suffix(".pdf").exists()]
+        if not missing and not any(p.with_suffix(".pdf").exists() for p in pages):
+            continue  # nothing in this language
+        for html in missing:
+            log.info("rendering %s", html.with_suffix(".pdf"))
+            html_to_pdf(html, html.with_suffix(".pdf"))
+        if missing or lang != shown:
+            folder.publish(output_dir, lang)
+        break
 
-    for sfx in suffixes:
-        pdf = output_dir / f"resume{sfx}.pdf"
-        html = output_dir / f"resume{sfx}.html"
-        if not pdf.exists() and html.exists():
-            log.info("rendering %s", pdf)
-            html_to_pdf(html, pdf)
-        if pdf.exists():
-            attachments["resume"] = pdf
-            break
-
-    # PDF first: an upload field takes a document, not Markdown. The .md is
-    # a last resort so a folder generated before this existed still attaches
-    # something rather than nothing.
-    for extension in ("pdf", "md"):
-        found = None
-        for sfx in suffixes:
-            candidate = output_dir / f"cover-letter{sfx}.{extension}"
-            if candidate.exists():
-                found = candidate
-                break
-        if found is not None:
-            attachments["cover_letter"] = found
-            break
-
+    attachments: dict[str, Path] = {}
+    if (output_dir / folder.RESUME_PDF).exists():
+        attachments["resume"] = output_dir / folder.RESUME_PDF
+    # An upload field takes a document, not Markdown. The .md is a last resort
+    # so a letter that never became a PDF still attaches something.
+    letters = [output_dir / folder.COVER_PDF] + [
+        work / f"cover-letter{folder.suffix_for(lang)}.md" for lang in (language, "en")]
+    found = next((p for p in letters if p.exists()), None)
+    if found is not None:
+        attachments["cover_letter"] = found
     return attachments
 
 

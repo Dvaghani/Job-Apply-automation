@@ -23,6 +23,9 @@ from .models import stated_company
 from .resume import (
     DENSITY, Resume, render_cover_html, render_html, render_latex, render_markdown,
 )
+from . import folder
+from . import skills as skills_mod
+from .folder import suffix_for
 from . import writing as writing_mod
 from .verify import check_tailoring
 
@@ -63,7 +66,7 @@ def master_shape(resume: Resume) -> str:
 def state_fits_master(directory: Path, language: str, resume: Resume) -> bool:
     """Whether the saved tailoring was made from a master of this shape."""
     try:
-        data = json.loads((directory / state_name(language)).read_text(encoding="utf-8"))
+        data = json.loads((folder.work_dir(directory) / state_name(language)).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
     return data.get("master_shape") == master_shape(resume)
@@ -284,7 +287,7 @@ LANGUAGE_INSTRUCTION = {
 
 def build_prompt(
     resume: Resume, row, cover_letter: bool, language: str = "en",
-    brief: str = "", writing=None,
+    brief: str = "", writing=None, extra_skills=(),
 ) -> str:
     description = (row["description"] or "").strip()
     if len(description) > MAX_DESCRIPTION_CHARS:
@@ -298,6 +301,8 @@ def build_prompt(
     )
     if instructions:
         extras.append(instructions)
+    if confirmed := skills_mod.prompt_block(extra_skills):
+        extras.append(confirmed)
     return PROMPT.format(
         resume=_resume_for_prompt(resume),
         company=stated_company(row["company"])
@@ -402,11 +407,11 @@ def complete_from_master(resume: Resume, tailoring: Tailoring) -> Tailoring:
 
 def tailor_one(
     backend, resume: Resume, row, cover_letter: bool = True, language: str = "en",
-    brief: str = "", writing=None,
+    brief: str = "", writing=None, extra_skills=(),
 ) -> Tailoring:
     return complete_from_master(resume, backend.complete(
         SYSTEM,
-        build_prompt(resume, row, cover_letter, language, brief, writing),
+        build_prompt(resume, row, cover_letter, language, brief, writing, extra_skills),
         Tailoring, max_tokens=8000,
     ))
 
@@ -417,7 +422,7 @@ class CoverLetterOnly(BaseModel):
 
 def regenerate_cover_letter(
     backend, resume: Resume, row, language: str = "en", brief: str = "",
-    writing=None, instruction: str = "", current: str = "",
+    writing=None, instruction: str = "", current: str = "", extra_skills=(),
 ) -> str:
     """Rewrite just the cover letter — the editor's Regenerate button.
 
@@ -435,7 +440,7 @@ def regenerate_cover_letter(
     )
     result = backend.complete(
         SYSTEM,
-        build_prompt(resume, row, True, language, brief, writing)
+        build_prompt(resume, row, True, language, brief, writing, extra_skills)
         + "\n\nWrite ONLY the cover letter this time — no resume bullets."
         + extra + current_block,
         CoverLetterOnly, max_tokens=4000,
@@ -446,26 +451,31 @@ def regenerate_cover_letter(
 def write_cover_letter(
     directory: Path, resume: Resume, body: str, row, language: str = "en",
 ) -> list[Path]:
-    """Write cover-letter .md/.html/.pdf from text. The editor's Save path,
-    and the same code tailoring uses, so an edit and a generation can never
+    """Save the letter and put its PDF on top. The editor's Save path, and the
+    same rendering tailoring uses, so an edit and a generation can never
     produce different-looking letters."""
-    directory.mkdir(parents=True, exist_ok=True)
-    sfx = suffix_for(language)
-    body = (body or "").strip()
-    written = []
-    cover = directory / f"cover-letter{sfx}.md"
-    cover.write_text(body + "\n", encoding="utf-8")
-    written.append(cover)
-    cover_html = directory / f"cover-letter{sfx}.html"
+    written = _render_cover_letter(directory, resume, body, row, language)
+    # If the PDF could not be made, the previous letter must not pass for it.
+    (directory / folder.COVER_PDF).unlink(missing_ok=True)
+    return written + folder.publish(directory, language)
+
+
+def _render_cover_letter(
+    directory: Path, resume: Resume, body: str, row, language: str,
+) -> list[Path]:
+    work = folder.work_dir(directory)
+    work.mkdir(parents=True, exist_ok=True)
+    stem = f"cover-letter{suffix_for(language)}"
+    cover = work / f"{stem}.md"
+    cover.write_text((body or "").strip() + "\n", encoding="utf-8")
+    cover_html = work / f"{stem}.html"
     cover_html.write_text(
-        render_cover_html(resume, body, row["company"], row["title"], language),
+        render_cover_html(resume, (body or "").strip(), row["company"], row["title"], language),
         encoding="utf-8",
     )
-    written.append(cover_html)
-    cover_pdf, _ = write_pdf(cover_html, directory / f"cover-letter{sfx}.pdf")
-    if cover_pdf is not None:
-        written.append(cover_pdf)
-    return written
+    (work / f"{stem}.pdf").unlink(missing_ok=True)
+    cover_pdf, _ = write_pdf(cover_html, work / f"{stem}.pdf")
+    return [p for p in (cover, cover_html, cover_pdf) if p is not None]
 
 
 def slugify(text: str) -> str:
@@ -475,16 +485,6 @@ def slugify(text: str) -> str:
 
 def output_dir(base: str | Path, row) -> Path:
     return Path(base) / f"{slugify(row['company'])}-{slugify(row['title'])}"
-
-
-def suffix_for(language: str) -> str:
-    """File-name suffix for a language. English keeps the plain names.
-
-    So a job tailored in both languages keeps both sets side by side —
-    `resume.md` and `resume.de.md` — rather than the second run silently
-    overwriting the first.
-    """
-    return "" if not language or language == "en" else f".{language}"
 
 
 # pdflatex leaves these beside the .tex. They are build droppings, not
@@ -570,28 +570,32 @@ def write_outputs(
     row,
     findings: list,
     language: str = "en",
+    extra_skills: list[str] | None = None,
 ) -> list[Path]:
     """Write the tailored artifacts. Returns the paths written.
 
     The resume the user sends is the LaTeX one: `resume.tex` is written,
     compiled with pdflatex, and that PDF is what a form uploads. Markdown
     and HTML are still written beside it — the Markdown is the readable
-    diff of what the model selected, the HTML is what the dashboard links
-    to, and the HTML is also the fallback PDF on a machine without TeX.
+    diff of what the model selected, and the HTML is the fallback PDF on a
+    machine without TeX. All of that happens in the folder's `.work`; only
+    the finished PDFs and the notes are put on top.
     """
-    directory.mkdir(parents=True, exist_ok=True)
+    work = folder.work_dir(directory)
+    work.mkdir(parents=True, exist_ok=True)
     written = []
     sfx = suffix_for(language)
 
     # What the model decided, kept so the documents can be rebuilt without
     # asking it again. Every template change until now cost a fresh call per
     # application to pick up, which is both slow and paid for.
-    state = directory / state_name(language)
+    state = work / state_name(language)
     state.write_text(
         json.dumps(
             {
                 "language": language,
                 "master_shape": master_shape(resume),
+                "extra_skills": list(extra_skills or []),
                 "tailoring": tailoring.model_dump(),
             },
             indent=2, ensure_ascii=False,
@@ -600,23 +604,25 @@ def write_outputs(
     )
     written.append(state)
 
-    resume_md = directory / f"resume{sfx}.md"
+    resume_md = work / f"resume{sfx}.md"
     resume_md.write_text(render_markdown(resume, tailoring, language), encoding="utf-8")
     written.append(resume_md)
 
-    resume_html = directory / f"resume{sfx}.html"
+    resume_html = work / f"resume{sfx}.html"
     resume_html.write_text(
         render_html(resume, tailoring, row["title"], language), encoding="utf-8"
     )
     written.append(resume_html)
 
-    resume_tex = directory / f"resume{sfx}.tex"
+    resume_tex = work / f"resume{sfx}.tex"
     written.append(resume_tex)
+    # If neither renderer works, the last run's PDF must not pass for this one.
+    (work / f"resume{sfx}.pdf").unlink(missing_ok=True)
 
     # The .tex includes the photo by name, so it travels with it: `pdflatex
-    # resume.tex` in the folder still works for a one-off edit.
+    # resume.tex` in there still works for a one-off edit.
     if resume.photo_path is not None:
-        photo = directory / resume.photo_file
+        photo = work / resume.photo_file
         shutil.copyfile(resume.photo_path, photo)
         written.append(photo)
 
@@ -634,7 +640,7 @@ def write_outputs(
     if pdf is None:
         # No TeX, or the .tex did not compile. Ship the HTML rendering
         # rather than an application folder with no PDF in it.
-        pdf, pages = write_pdf(resume_html, directory / f"resume{sfx}.pdf")
+        pdf, pages = write_pdf(resume_html, work / f"resume{sfx}.pdf")
     if pdf is not None:
         written.append(pdf)
         if pages > RESUME_PAGE_LIMIT:
@@ -646,15 +652,23 @@ def write_outputs(
     if tailoring.cover_letter.strip():
         # Markdown is the editable source. It is not what gets uploaded:
         # an ATS file field rejects .md outright.
-        written += write_cover_letter(
+        written += _render_cover_letter(
             directory, resume, tailoring.cover_letter, row, language
         )
 
-    notes = [f"# {row['title']} — {row['company']}", "", row["url"], ""]
+    known = row.keys()
+    location = (row["location"] if "location" in known else "") or ""
+    notes = [f"# {row['title']} — {row['company']}", ""]
+    notes += [location, ""] if location else []
+    notes += [row["url"], ""]
     if tailoring.keywords_matched:
         notes += ["## Posting terms this resume supports", ""]
         notes += [f"- {k}" for k in tailoring.keywords_matched]
         notes += [""]
+    if extra_skills:
+        notes += ["## Skills you added for this job", ""]
+        notes += [f"- {s}" for s in extra_skills]
+        notes += ["", "They are not in your master resume. Be ready to talk about them.", ""]
     if tailoring.gaps:
         notes += ["## Gaps — what the posting wants that you can't claim", ""]
         notes += [f"- {g}" for g in tailoring.gaps]
@@ -681,17 +695,21 @@ def write_outputs(
             "ordinary noun would not be caught here. Numbers are still "
             "checked exactly as in English.",
         ]
-    notes_path = directory / f"NOTES{sfx}.md"
+    # Last, because it is the longest: postings are taken down, and this is
+    # what there is to read before the interview.
+    description = (row["description"] if "description" in known else "") or ""
+    notes += ["", "## Job description", "", description.strip() or "The posting had none."]
+    notes_path = work / f"notes{sfx}.md"
     notes_path.write_text("\n".join(notes) + "\n", encoding="utf-8")
     written.append(notes_path)
 
-    return written
+    return written + folder.publish(directory, language, replace=True)
 
 
 def load_states(directory: Path) -> list[tuple[Tailoring, str]]:
     """Every saved Tailoring in an application folder, one per language."""
     out = []
-    for state in sorted(Path(directory).glob(TAILORING_STATE_GLOB)):
+    for state in sorted(folder.work_dir(directory).glob(TAILORING_STATE_GLOB)):
         try:
             data = json.loads(state.read_text(encoding="utf-8"))
             out.append(
@@ -700,6 +718,15 @@ def load_states(directory: Path) -> list[tuple[Tailoring, str]]:
         except (json.JSONDecodeError, KeyError, ValueError) as exc:
             log.warning("%s is unreadable: %s", state, exc)
     return out
+
+
+def saved_extra_skills(directory: Path, language: str) -> list[str]:
+    """The confirmed skills these documents were made with."""
+    try:
+        data = json.loads((folder.work_dir(directory) / state_name(language)).read_text(encoding="utf-8"))
+        return skills_mod.clean(data.get("extra_skills") or [])
+    except (OSError, ValueError):
+        return []
 
 
 def untailor(config, conn, fingerprints: list[str]) -> dict:
@@ -793,10 +820,17 @@ def rerender(config, conn, fingerprints: list[str]) -> dict:
                 )
                 continue
             # States saved before the full-master policy hold a subset.
+            # The letter on disk is the one that counts: it may have been
+            # edited since, and the saved state only knows the first draft.
+            letter = folder.work_dir(directory) / f"cover-letter{suffix_for(language)}.md"
+            if letter.is_file():
+                tailoring.cover_letter = letter.read_text(encoding="utf-8")
+            extra = saved_extra_skills(directory, language)
+            resume = skills_mod.with_skills(resume, extra, language)
             complete_from_master(resume, tailoring)
-            findings = check_tailoring(resume, tailoring, job_text, language)
+            findings = check_tailoring(resume, tailoring, job_text, language, extra)
             write_outputs(
-                directory, resume, tailoring, row, findings, language
+                directory, resume, tailoring, row, findings, language, extra
             )
             log.info("rebuilt %s (%s)", directory, language)
             rebuilt = True
@@ -820,10 +854,11 @@ def run(
     from .resume import load as load_resume
 
     language = (language or config.language or "en").lower()
-    # Raises if there is no master in this language — better than quietly
-    # producing a half-translated document.
-    resume = load_resume(config.resume_for(language))
     backend = llm.build(config)
+    # Never a half-translated document: without a German master, one is
+    # translated from the English master first (and kept for next time).
+    from .translate import ensure_master
+    resume = load_resume(ensure_master(config, language, backend))
     brief = config.load_cover_brief(language) if cover_letter else ""
     writing = writing_mod.load(getattr(config, "writing_path", "writing.json"))
     log.info(
@@ -844,7 +879,11 @@ def run(
             continue
 
         try:
-            result = tailor_one(backend, resume, row, cover_letter, language, brief, writing)
+            extra = skills_mod.not_listed(resume, skills_mod.chosen(row))
+            job_resume = skills_mod.with_skills(resume, extra, language)
+            result = tailor_one(
+                backend, job_resume, row, cover_letter, language, brief, writing, extra
+            )
         except LLMError as exc:
             log.error("tailoring failed for %s @ %s: %s", row["title"], row["company"], exc)
             failed += 1
@@ -856,10 +895,10 @@ def run(
             filter(None, [row["company"], row["title"], row["description"], brief,
                           writing_mod.allowed_context(writing)])
         )
-        findings = check_tailoring(resume, result, job_text, language)
+        findings = check_tailoring(job_resume, result, job_text, language, extra)
         directory = output_dir(config.output_dir, row)
         write_outputs(
-            directory, resume, result, row, findings, language
+            directory, job_resume, result, row, findings, language, extra
         )
         db.mark_tailored(conn, fingerprint, str(directory))
         conn.commit()
@@ -868,9 +907,9 @@ def run(
         if findings:
             flagged += 1
             log.warning(
-                "%s @ %s: %d unverified claim(s) — see %s/NOTES%s.md",
+                "%s @ %s: %d unverified claim(s) — see %s/%s",
                 row["title"], row["company"], len(findings), directory,
-                suffix_for(language),
+                folder.NOTES,
             )
             for finding in findings:
                 log.warning("    %s", finding)

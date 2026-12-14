@@ -52,3 +52,5 @@ photo.pre-flowcv.jpg
 my_signature_key.pem
 my_signature_cert.pem
 jobs.db.before-reset-*
+# A cleared profile, kept in case it is wanted back.
+profile-removed-*/

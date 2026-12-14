@@ -26,9 +26,11 @@ from flask import (
     Flask, g, jsonify, redirect, render_template, request, send_file, url_for
 )
 
-from . import db, extapi, onboarding, settings as settings_mod, tasks
+from . import db, extapi, llm, onboarding, settings as settings_mod, skills, tasks
+from . import folder as folder_mod
+from . import translate
 from . import writing as writing_mod
-from .config import AUTO, BACKEND_ALIASES, Config
+from .config import AUTO, BACKEND_ALIASES, Config, ConfigError
 from .models import (
     STATUS_APPLIED,
     STATUS_APPROVED,
@@ -322,6 +324,7 @@ def create_app(
             "profile.html", page="profile", resume=resume,
             onboarded=bool(resume),
             backends=onboarding.detect_backends(config),
+            german=translate.status(config, "de"),
         )
 
     @app.route("/cover/<fingerprint>")
@@ -329,17 +332,37 @@ def create_app(
         row = db.get(conn(), fingerprint)
         if row is None:
             return "no such job", 404
-        language = request.args.get("language", "en")
+        # The same folder Save writes to, so what opens is what gets saved.
+        folder = _cover_folder(row)
+        if not folder.is_dir():
+            folder = None
+        letters = {}
+        if folder:
+            work = folder_mod.work_dir(folder)
+            for lang in ("en", "de"):
+                path = work / f"cover-letter{folder_mod.suffix_for(lang)}.md"
+                if path.is_file():
+                    letters[lang] = (path.stat().st_mtime,
+                                     path.read_text(encoding="utf-8").strip())
+        letters = {lang: v for lang, v in letters.items() if v[1]}
+        # Opens on the letter that was made for this job: the one on top in
+        # the folder, else the newest. An empty page here reads as "your
+        # letter is gone", or as a new letter instead of the tailored one.
+        shown = folder_mod.shown_language(folder) if folder else ""
+        language = request.args.get("language")
         if language not in ("en", "de"):
-            language = "en"
-        folder = extapi.job_folder(row)
-        sfx = "" if language == "en" else f".{language}"
-        text = ""
-        if folder and (folder / f"cover-letter{sfx}.md").exists():
-            text = (folder / f"cover-letter{sfx}.md").read_text(encoding="utf-8")
+            if shown in letters:
+                language = shown
+            elif letters:
+                language = max(letters, key=lambda lang: letters[lang][0])
+            else:
+                language = config.language if config.language in ("en", "de") else "en"
+        text = letters.get(language, (0, ""))[1]
         return render_template(
             "cover.html", page="dashboard", job=_job_json(row),
-            cover_text=text, language=language,
+            cover_text=text, language=language, made=sorted(letters),
+            has_pdf=bool(folder) and language == shown
+            and (folder / folder_mod.COVER_PDF).exists(),
             writing=writing_mod.load(getattr(config, "writing_path", "writing.json")),
         )
 
@@ -675,7 +698,44 @@ def create_app(
         except Exception as exc:
             return jsonify(error=str(exc)), 400
         config.first_run = False
+        result["german"] = translate.status(config, "de")
         return jsonify(**result)
+
+    @app.post("/api/profile/translate")
+    @_one_at_a_time(profile_files)
+    def api_profile_translate():
+        """Make the German master from the English one.
+
+        `only_if_needed` is what the page sends by itself after a save: it
+        makes one when there is none or the made one is out of date, and
+        never replaces one written by hand.
+        """
+        body = request.get_json(silent=True) or {}
+        language = body.get("language") or "de"
+        if language not in translate.LANGUAGES:
+            return jsonify(error=f"no {language} resume can be made"), 400
+        info = translate.status(config, language)
+        if body.get("only_if_needed") and info["exists"] and (
+                not info["translated"] or not info["stale"]):
+            return jsonify(ok=True, made=False, german=info)
+        try:
+            backend, chosen = onboarding.backend_for(config, body.get("backend"))
+            result = translate.create_master(config, backend, language)
+        except translate.TranslateError as exc:
+            return jsonify(error=str(exc)), 400
+        except Exception as exc:  # backend missing, signed out, bad reply
+            return jsonify(error=str(exc)), 502
+        return jsonify(ok=True, made=True, backend=chosen,
+                       german=translate.status(config, language), **result)
+
+    @app.post("/api/profile/website")
+    @_one_at_a_time(profile_files)
+    def api_profile_website():
+        body = request.get_json(silent=True) or {}
+        try:
+            return jsonify(**onboarding.save_website(config, body.get("website")))
+        except onboarding.OnboardingError as exc:
+            return jsonify(error=str(exc)), 400
 
     @app.get("/api/writing")
     def api_writing_get():
@@ -699,15 +759,14 @@ def create_app(
             getattr(config, "writing_path", "writing.json"), settings)
         return jsonify(ok=True, writing=asdict(saved))
 
-    def _cover_paths(row, language):
+    def _cover_folder(row):
         folder = extapi.job_folder(row)
         if folder is None:
             # Tailoring has not run; the editor still needs somewhere to
             # save, using the same folder tailoring would choose.
             from .tailor import output_dir
             folder = output_dir(config.output_dir, row)
-        sfx = "" if language == "en" else f".{language}"
-        return folder, sfx
+        return folder
 
     @app.post("/api/cover/<fingerprint>/save")
     @_one_at_a_time(documents)
@@ -723,15 +782,17 @@ def create_app(
         if not text:
             return jsonify(error="the cover letter is empty"), 400
         try:
-            resume = load_resume(config.resume_for(language))
+            # Only the letterhead comes from it, so no German master is no
+            # reason to refuse saving a German letter.
+            resume = load_resume(translate.master_or_english(config, language))
         except Exception as exc:
             return jsonify(error=str(exc)), 400
-        folder, _ = _cover_paths(row, language)
+        folder = _cover_folder(row)
         written = write_cover_letter(folder, resume, text, row, language)
         if not row["output_dir"]:
             db.mark_tailored(conn(), fingerprint, str(folder))
             conn().commit()
-        return jsonify(ok=True, written=[p.name for p in written],
+        return jsonify(ok=True, written=[p.name for p in written if p.parent == folder],
                        folder=str(folder.resolve()))
 
     @app.post("/api/cover/<fingerprint>/regenerate")
@@ -744,8 +805,10 @@ def create_app(
         body = request.get_json(silent=True) or {}
         language = body.get("language") if body.get("language") in ("en", "de") else "en"
         try:
-            resume = load_resume(config.resume_for(language))
             backend, chosen = onboarding.backend_for(config, body.get("backend"))
+            resume = load_resume(translate.ensure_master(config, language, backend))
+            extra = skills.not_listed(resume, skills.chosen(row))
+            resume = skills.with_skills(resume, extra, language)
             text = regenerate_cover_letter(
                 backend, resume, row, language,
                 brief=config.load_cover_brief(language),
@@ -753,10 +816,92 @@ def create_app(
                     getattr(config, "writing_path", "writing.json")),
                 instruction=str(body.get("instruction") or ""),
                 current=str(body.get("current") or ""),
+                extra_skills=extra,
             )
         except Exception as exc:
             return jsonify(error=str(exc)), 502
         return jsonify(ok=True, backend=chosen, text=text)
+
+    # -- skills to add before tailoring --------------------------------------
+
+    def _skills_job(fingerprint, language):
+        """The job and the resume it would be tailored from, or an error reply."""
+        from .resume import ResumeError
+        from .resume import load as load_resume
+
+        row = db.get(conn(), fingerprint)
+        if row is None:
+            return None, None, (jsonify(error="no such job"), 404)
+        try:
+            # Skills are tool names, the same in both languages: a missing
+            # German master must not stop the Tailor button. Tailoring
+            # makes one.
+            return row, load_resume(translate.master_or_english(config, language)), None
+        except (ResumeError, ConfigError) as exc:
+            return None, None, (jsonify(error=str(exc)), 400)
+
+    def _language(value):
+        return value if value in ("en", "de") else "en"
+
+    @app.get("/api/skills/<fingerprint>")
+    def api_skills(fingerprint):
+        """What was chosen before, plus cached AI or instant 0-token local suggestions."""
+        row, resume, problem = _skills_job(
+            fingerprint, _language(request.args.get("language")))
+        if problem:
+            return problem
+        known = skills.cached(resume, row)
+        if known is not None:
+            return jsonify(
+                chosen=skills.chosen(row),
+                suggestions=[s.model_dump() for s in known],
+                source="ai",
+            )
+        try:
+            local = skills.suggest_local(resume, row)
+        except skills.SkillsError:
+            local = []
+        return jsonify(
+            chosen=skills.chosen(row),
+            suggestions=[s.model_dump() for s in local],
+            source="local",
+        )
+
+    @app.post("/api/skills/<fingerprint>/suggest")
+    def api_skills_suggest(fingerprint):
+        """Ask the model what the posting wants that the resume lacks."""
+        from .enrich import before_tailoring
+
+        body = request.get_json(silent=True) or {}
+        row, resume, problem = _skills_job(fingerprint, _language(body.get("language")))
+        if problem:
+            return problem
+        # Tailoring would fetch a cut-off posting's full text; its list of
+        # requirements is usually in the part that was cut.
+        before_tailoring(config, conn(), [fingerprint])
+        row = db.get(conn(), fingerprint)
+        try:
+            found = skills.suggest(llm.build(config), resume, row)
+        except skills.SkillsError as exc:
+            return jsonify(error=str(exc)), 400
+        except llm.LLMError as exc:
+            return jsonify(error=str(exc)), 502
+        skills.remember(conn(), resume, row, found)
+        conn().commit()
+        return jsonify(ok=True, suggestions=[s.model_dump() for s in found], source="ai")
+
+    @app.post("/api/skills/<fingerprint>")
+    def api_skills_save(fingerprint):
+        body = request.get_json(silent=True) or {}
+        if db.get(conn(), fingerprint) is None:
+            return jsonify(error="no such job"), 404
+        try:
+            names = skills.clean(body.get("skills"))
+        except skills.SkillsError as exc:
+            return jsonify(error=str(exc)), 400
+        db.save_extra_skills(conn(), fingerprint, names)
+        conn().commit()
+        return jsonify(ok=True, chosen=names)
 
     extapi.register(app, config, app.ext_token, conn)
     # Planning a form renders the resume's PDF if there is none yet.

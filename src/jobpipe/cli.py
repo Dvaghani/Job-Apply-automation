@@ -74,7 +74,7 @@ def cmd_tailor(config, args) -> int:
     if result["flagged"]:
         print(
             "\nSome claims could not be traced to your master resume. "
-            "Read the NOTES.md in each flagged folder before sending.",
+            "Read the notes.md in each flagged folder before sending.",
             file=sys.stderr,
         )
     if result["failed"] and not result["tailored"]:

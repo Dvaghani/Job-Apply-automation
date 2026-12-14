@@ -138,8 +138,10 @@ def test_write_outputs_writes_expected_files(tmp_path, master):
     assert names == {
         "resume.md", "resume.html", "resume.tex", "resume.pdf",
         "cover-letter.md", "cover-letter.html", "cover-letter.pdf",
-        "NOTES.md", "tailoring.json",
+        "notes.md", "tailoring.json", "cover.pdf",
     }
+    assert sorted(p.name for p in (tmp_path / "app").iterdir()) == [
+        ".work", "cover.pdf", "notes.md", "resume.pdf"]
 
 
 def test_a_pdf_is_ready_without_waiting_for_a_form(tmp_path, master):
@@ -179,7 +181,8 @@ def test_german_output_gets_its_own_filenames(tmp_path, master):
     assert names == {
         "resume.de.md", "resume.de.html", "resume.de.tex", "resume.de.pdf",
         "cover-letter.de.md", "cover-letter.de.html", "cover-letter.de.pdf",
-        "NOTES.de.md", "tailoring.de.json",
+        "notes.de.md", "tailoring.de.json",
+        "resume.pdf", "cover.pdf", "notes.md",  # on top, under plain names
     }
 
 
@@ -188,7 +191,7 @@ def test_both_languages_can_live_side_by_side(tmp_path, master):
     tailor.write_outputs(
         tmp_path / "app", master, T(cover="Hallo."), row(), [], language="de"
     )
-    present = {p.name for p in (tmp_path / "app").iterdir()}
+    present = {p.name for p in (tmp_path / "app" / ".work").iterdir()}
     assert {"resume.md", "resume.de.md"} <= present
 
 
@@ -225,14 +228,14 @@ def test_no_cover_letter_file_when_empty(tmp_path, master):
 
 def test_notes_records_a_clean_verification(tmp_path, master):
     tailor.write_outputs(tmp_path / "app", master, T(), row(), [])
-    notes = (tmp_path / "app" / "NOTES.md").read_text()
+    notes = (tmp_path / "app" / "notes.md").read_text()
     assert "No fabrication found" in notes
 
 
 def test_notes_surfaces_findings_prominently(tmp_path, master):
     findings = [Finding("number", "Acme bullet 0", "asserts 20000000")]
     tailor.write_outputs(tmp_path / "app" / "x", master, T(), row(), findings)
-    notes = (tmp_path / "app" / "x" / "NOTES.md").read_text()
+    notes = (tmp_path / "app" / "x" / "notes.md").read_text()
     assert "Check each one before sending" in notes
     assert "20000000" in notes
 
@@ -241,7 +244,7 @@ def test_notes_lists_gaps(tmp_path, master):
     tailor.write_outputs(
         tmp_path / "app", master, T(gaps=["5 years Kubernetes"]), row(), []
     )
-    assert "5 years Kubernetes" in (tmp_path / "app" / "NOTES.md").read_text()
+    assert "5 years Kubernetes" in (tmp_path / "app" / "notes.md").read_text()
 
 
 # --- schema migration -----------------------------------------------------
@@ -298,13 +301,13 @@ def test_the_cover_letter_is_uploadable_not_just_readable(tmp_path, master):
     """An ATS file field rejects .md, so the letter needs a document too."""
     letter = "Dear team,\n\nHello."
     tailor.write_outputs(tmp_path / "app", master, T(cover=letter), row(), [])
-    assert (tmp_path / "app" / "cover-letter.pdf").is_file()
+    assert (tmp_path / "app" / "cover.pdf").is_file()
 
 
 def test_the_cover_letter_html_carries_a_letterhead(tmp_path, master):
     letter = "Dear team,\n\nHello."
     tailor.write_outputs(tmp_path / "app", master, T(cover=letter), row(), [])
-    html = (tmp_path / "app" / "cover-letter.html").read_text(encoding="utf-8")
+    html = (tmp_path / "app" / ".work" / "cover-letter.html").read_text(encoding="utf-8")
     assert "Ada Lovelace" in html
     assert "Globex Corp." in html                 # addressed to the employer
     assert "Application for Staff Engineer" in html
@@ -322,14 +325,14 @@ def test_the_prompt_asks_for_a_complete_letter(master):
 def test_the_tex_source_ships_next_to_the_pdf(tmp_path, master):
     """The .tex is the source of the PDF, and the thing you hand-edit."""
     tailor.write_outputs(tmp_path / "app", master, T(), row(), [])
-    tex = (tmp_path / "app" / "resume.tex").read_text()
+    tex = (tmp_path / "app" / ".work" / "resume.tex").read_text()
     assert r"\begin{document}" in tex
     assert "Ada Lovelace" in tex
 
 
 def test_no_photo_goes_into_the_folder(tmp_path, master):
     tailor.write_outputs(tmp_path / "app", master, T(), row(), [])
-    assert not list((tmp_path / "app").glob("photo.*"))
+    assert not list((tmp_path / "app").rglob("photo.*"))
 
 
 def test_the_photo_travels_with_the_tex(tmp_path):
@@ -346,7 +349,7 @@ def test_the_photo_travels_with_the_tex(tmp_path):
     from jobpipe import resume as resume_mod
 
     tailor.write_outputs(tmp_path / "app", resume_mod.load(path), T(), row(), [])
-    assert (tmp_path / "app" / "photo.jpg").read_bytes() == b"jpeg"
+    assert (tmp_path / "app" / ".work" / "photo.jpg").read_bytes() == b"jpeg"
 
 
 def test_the_prompt_names_a_roles_blocks_of_work(tmp_path):

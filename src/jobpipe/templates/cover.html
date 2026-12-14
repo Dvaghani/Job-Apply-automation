@@ -13,30 +13,49 @@
   .bar{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin:0 0 16px}
   .bar input[type=text]{flex:1;min-width:220px}
   .err{color:#dc2626;font-size:13.5px}.okmsg{color:var(--good);font-size:13.5px}
+  .btn[hidden],button[hidden]{display:none}
   .count{color:var(--muted);font-size:12.5px}
+  .note{border:1px solid var(--line);border-radius:var(--radius);padding:10px 14px;
+    margin:0 0 14px;font-size:14px;color:var(--muted)}
+  .note.have{border-color:var(--good);background:var(--good-soft);color:var(--ink)}
 {% endblock %}
 {% block content %}
+{% set names = {'en': 'English', 'de': 'German'} %}
+<div class="note {{ 'have' if cover_text }}" id="state">
+{% if cover_text %}
+  <b>This is the cover letter tailored for this job</b>{% if made|length > 1 %} ({{ names[language] }}){% endif %}.
+  Edit it here, or tell the AI what to change, then press <b>Save</b> to update cover.pdf.
+{% elif made %}
+  No {{ names[language] }} letter for this job. The one tailored for it is in
+  {% for lang in made %}<a href="?language={{ lang }}">{{ names[lang] }}</a>{{ ', ' if not loop.last }}{% endfor %}.
+{% else %}
+  <b>No cover letter has been made for this job yet.</b> Press <b>Tailor</b> on the dashboard,
+  or write one here.
+{% endif %}
+</div>
 <div class="bar">
   <label class="f">Language
     <select id="language">
-      <option value="en" {{ 'selected' if language=='en' }}>English</option>
-      <option value="de" {{ 'selected' if language=='de' }}>Deutsch</option>
+      <option value="en" {{ 'selected' if language=='en' }}>English{{ ' (tailored)' if 'en' in made }}</option>
+      <option value="de" {{ 'selected' if language=='de' }}>Deutsch{{ ' (tailored)' if 'de' in made }}</option>
     </select></label>
   <span class="count" id="count"></span>
   <span style="flex:1"></span>
-  <a class="btn" href="/doc/{{ job.fingerprint }}/cover-letter{{ '.de' if language=='de' }}.pdf" target="_blank">PDF</a>
+  <a class="btn" id="pdf" href="/doc/{{ job.fingerprint }}/cover.pdf" target="_blank"{{ '' if has_pdf else ' hidden' }}>PDF</a>
   <button class="yes" id="save">Save</button>
 </div>
 
 <div class="cols">
   <div>
-    <textarea id="text" placeholder="No cover letter yet — write one, or ask the AI below.">{{ cover_text }}</textarea>
+    <textarea id="text" placeholder="No cover letter in this language yet. Write one, or let the AI write it below.">{{ cover_text }}</textarea>
     <div class="bar">
       <input type="text" id="instruction"
         placeholder="Tell the AI: shorter, warmer, mention the Jetson work…">
-      <button id="regen">Regenerate with AI</button>
+      <button id="regen">Change with AI</button>
+      <button id="scratch">Write from scratch</button>
     </div>
-    <p class="count">Regeneration follows your
+    <p class="count"><b>Change with AI</b> keeps this letter and applies what you typed.
+      <b>Write from scratch</b> ignores it and writes a new one. Both follow your
       <a href="{{ url_for('settings') }}">writing settings</a> — tone
       ({{ writing.tone }}), your system prompt and your stories, each scoped
       to cover letter / resume / both. Nothing is saved until you press Save.</p>
@@ -71,19 +90,41 @@
   document.getElementById("save").addEventListener("click",function(){
     msg.textContent="Saving…";err.textContent="";
     post("/api/cover/"+FP+"/save",{text:text.value,language:lang.value})
-      .then(function(d){msg.textContent="Saved ✓ ("+d.written.join(", ")+") in "+d.folder;})
+      .then(function(d){
+        var made=d.written.indexOf("cover.pdf")>=0;
+        document.getElementById("pdf").hidden=!made;
+        msg.textContent=made?"Saved ✓ cover.pdf in "+d.folder:"Your text is saved.";
+        if(made){var s=document.getElementById("state");s.className="note have";
+          s.innerHTML="<b>This is the cover letter tailored for this job.</b> "+
+            "Your changes are saved in cover.pdf.";}
+        if(!made)err.textContent="The PDF could not be made. The terminal running the dashboard says why.";})
       .catch(function(e){msg.textContent="";err.textContent=e.message;});
   });
-  document.getElementById("regen").addEventListener("click",function(){
-    var btn=this;btn.disabled=true;msg.textContent="Writing…";err.textContent="";
+  var regen=document.getElementById("regen"),scratch=document.getElementById("scratch"),
+      instruction=document.getElementById("instruction");
+  function ready(){regen.disabled=!text.value.trim();scratch.disabled=false;}
+  text.addEventListener("input",ready);ready();
+  function write(current){
+    var before=text.value;
+    regen.disabled=scratch.disabled=true;msg.textContent="Writing…";err.textContent="";
     post("/api/cover/"+FP+"/regenerate",{
-        instruction:document.getElementById("instruction").value,
-        current:text.value,language:lang.value})
-      .then(function(d){text.value=d.text;render();
-        msg.textContent="Rewritten with "+d.backend+" — edit freely, then Save.";})
+        instruction:instruction.value,current:current,language:lang.value})
+      .then(function(d){
+        if(text.value!==before){throw new Error(
+          "You changed the letter while the AI was writing, so yours was kept.");}
+        text.value=d.text;render();
+        msg.textContent="Written with "+d.backend+". Edit freely, then Save. "+
+          "Reload the page to go back to the saved letter.";})
       .catch(function(e){msg.textContent="";err.textContent=e.message;})
-      .then(function(){btn.disabled=false;});
+      .then(ready);
+  }
+  regen.addEventListener("click",function(){
+    if(!instruction.value.trim()){
+      err.textContent="Type what to change first, for example: shorter.";
+      instruction.focus();return;}
+    write(text.value);
   });
+  scratch.addEventListener("click",function(){write("");});
 })();
 </script>
 {% endblock %}

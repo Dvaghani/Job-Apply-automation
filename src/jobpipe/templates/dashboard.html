@@ -80,6 +80,41 @@
   .add textarea{min-height:150px}
   @media(max-width:640px){.add{grid-template-columns:1fr}}
   .note{color:var(--muted);font-size:13.5px;margin-top:12px}
+
+  dialog.skills{border:1px solid var(--line);border-radius:18px;padding:0;
+    width:min(620px,calc(100vw - 24px));max-height:min(760px,calc(100vh - 32px));
+    background:var(--surface);color:var(--ink);box-shadow:0 20px 60px rgba(20,23,38,.3)}
+  dialog.skills::backdrop{background:rgba(15,17,25,.5)}
+  .skills form{display:flex;flex-direction:column;max-height:inherit;margin:0}
+  .skills header{padding:20px 22px 14px;border-bottom:1px solid var(--line)}
+  .skills header h2{margin:0;font-size:19px}
+  .skills header p{margin:4px 0 0;color:var(--muted);font-size:13.5px}
+  .skills .inner{padding:16px 22px;overflow:auto;flex:1;min-height:0}
+  .skills h3{margin:0 0 4px;font-size:14.5px}
+  .skills .hint{margin:0 0 10px;color:var(--muted);font-size:13px}
+  .skills ul{list-style:none;margin:0;padding:0;display:grid;gap:7px}
+  .skills li label{display:flex;gap:11px;align-items:flex-start;cursor:pointer;
+    border:1px solid var(--line);border-radius:11px;padding:10px 13px}
+  .skills li label:has(:checked){border-color:var(--accent);background:var(--accent-soft)}
+  .skills li input{margin:3px 0 0;accent-color:var(--accent);flex:none}
+  .skills li b{overflow-wrap:anywhere}
+  .skills li small{display:block;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
+  .skills .need{margin-left:auto;flex:none;font-size:12px;color:var(--muted);font-weight:600}
+  .skills .need.required{color:var(--accent)}
+  .skills .found{margin-top:22px}
+  .skills .own .row{flex-wrap:nowrap}
+  .skills .own input{flex:1;min-width:0}
+  .skills .chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
+  .skills .chips button{min-height:30px;padding:0 11px;font-size:13px;border-radius:999px;
+    background:var(--accent-soft);border-color:var(--accent);color:var(--ink);
+    white-space:normal;overflow-wrap:anywhere}
+  .skills .busy{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:14px}
+  .skills footer{display:flex;gap:10px;align-items:center;padding:14px 22px;
+    border-top:1px solid var(--line);flex-wrap:wrap}
+  .skills footer .err{flex:1 1 100%;margin:0;min-height:0}
+  .skills footer .err:empty{display:none}
+  .skills footer .yes{margin-left:auto}
+  @media(prefers-reduced-motion:reduce){.dot.go{animation:none}}
   .err{color:var(--bad);font-size:13.5px;margin-top:10px;min-height:1em}
   .ext code{user-select:all;background:var(--bg);border:1px solid var(--line);
     border-radius:8px;padding:4px 9px;font-size:12.5px;word-break:break-all}
@@ -132,6 +167,7 @@
           </select></label>
         <label><input type="checkbox" id="tailor-nocover"> No cover letter</label>
         <label><input type="checkbox" id="tailor-strict"> Strict</label>
+        <label><input type="checkbox" id="tailor-skills"> Pick skills first</label>
       </div>
       <button class="act" data-cmd="tailor">Tailor approved</button>
     </div>
@@ -188,13 +224,47 @@
     <div class="row" style="grid-column:1/-1">
       <button type="submit" class="yes" id="add-btn">Add job</button>
       <label style="flex-direction:row;align-items:center;gap:7px;font-weight:500">
-        <input type="checkbox" id="add-tailor" checked> Tailor it right away</label>
+        <input type="checkbox" id="add-tailor" checked> Then tailor it</label>
       <span class="muted small" id="add-msg"></span>
     </div>
   </form>
   <p class="note">For a posting no source found. It goes straight to
     <b>approved</b>. Same title and company as a job already here replaces
     that job's description instead of adding a second copy.</p>
+
+  <dialog class="skills" id="skills" aria-labelledby="skills-title">
+    <form method="dialog" id="skills-form">
+      <header>
+        <h2 id="skills-title">Skills for this job</h2>
+        <p id="skills-job"></p>
+        <p>Add only what you really can do: an interviewer may ask about it.</p>
+      </header>
+      <div class="inner">
+        <section class="own">
+          <h3><label for="skills-own">Add your own</label></h3>
+          <p class="hint" id="skills-own-hint">Separate several with commas.</p>
+          <div class="row">
+            <input type="text" id="skills-own" maxlength="500" autocomplete="off"
+              placeholder="e.g. Docker, ROS 2" aria-describedby="skills-own-hint">
+            <button type="button" id="skills-add">Add</button>
+          </div>
+          <div class="chips" id="skills-chips"></div>
+        </section>
+        <section class="found" aria-labelledby="skills-found">
+          <h3 id="skills-found">The posting asks for these, your resume does not mention them</h3>
+          <p class="hint">Tick the ones you have.</p>
+          <div id="skills-status" class="busy" role="status"></div>
+          <ul id="skills-list"></ul>
+          <button type="button" class="small" id="skills-again" style="margin-top:10px">Ask AI for more</button>
+        </section>
+      </div>
+      <footer>
+        <div class="err" id="skills-error" role="alert"></div>
+        <button type="button" id="skills-cancel">Cancel</button>
+        <button type="submit" class="yes" id="skills-go">Tailor resume</button>
+      </footer>
+    </form>
+  </dialog>
 
   <h2>Chrome extension</h2>
   <div class="card ext">
@@ -319,7 +389,10 @@
           '<div class="acts">' +
             '<button class="act small" data-cmd="score" data-job="' + fp + '">Score</button>' +
             '<button class="act small" data-cmd="tailor" data-job="' + fp + '">Tailor</button>' +
-            '<a class="btn small" href="/cover/' + fp + '">Edit cover letter</a>' +
+            // Opens the letter tailored for this job, ready to edit.
+            '<a class="btn small" href="/cover/' + fp + '">' +
+              ((j.documents || []).indexOf("cover.pdf") >= 0 ? "Edit cover letter" : "Write cover letter") +
+              '</a>' +
             '<button class="act yes small" data-cmd="apply" data-job="' + fp + '">Open &amp; fill form</button>' +
             '<button class="decide small" data-job="' + fp + '">Mark applied</button>' +
           "</div>" +
@@ -433,6 +506,10 @@
     }
 
     errBox.textContent = "";
+    if (cmd === "tailor" && job && skillsToggle.checked) {
+      openSkills(job);
+      return;
+    }
     post("/api/run", { command: cmd, options: optionsFor(cmd, job) })
       .then(function (d) { attach(d.task, true); })
       .catch(function (e) { errBox.textContent = e.message; });
@@ -494,12 +571,184 @@
         addMsg.textContent = (d.outcome === "inserted" ? "Added" : "Updated the existing job") +
           " — it is under Ready to apply.";
         if (document.getElementById("add-tailor").checked) {
-          return post("/api/run", { command: "tailor", options: optionsFor("tailor", d.fingerprint) })
-            .then(function (r) { attach(r.task, true); });
+          if (skillsToggle.checked) {
+            openSkills(d.fingerprint);
+          } else {
+            post("/api/run", { command: "tailor", options: optionsFor("tailor", d.fingerprint) })
+              .then(function (t) { attach(t.task, true); })
+              .catch(function (e) { errBox.textContent = e.message; });
+          }
         }
       })
       .catch(function (e) { errBox.textContent = e.message; addMsg.textContent = e.message; })
       .then(function () { btn.disabled = false; });
+  });
+
+  // -- skills to add, asked before one job is tailored ------------------
+
+  var dialog = document.getElementById("skills");
+  var skillsStatus = document.getElementById("skills-status");
+  var skillsList = document.getElementById("skills-list");
+  var skillsChips = document.getElementById("skills-chips");
+  var skillsOwn = document.getElementById("skills-own");
+  var skillsError = document.getElementById("skills-error");
+  var skillsGo = document.getElementById("skills-go");
+  var skillsAgain = document.getElementById("skills-again");
+  // `visit` tells a late answer that the dialog has moved on to another job.
+  var skillsFor = { job: null, visit: 0, suggestions: [], picked: [] };
+
+  function sameSkill(a, b) { return a.toLowerCase() === b.toLowerCase(); }
+
+  function isPicked(name) {
+    return skillsFor.picked.some(function (p) { return sameSkill(p, name); });
+  }
+
+  function pick(name, on) {
+    skillsFor.picked = skillsFor.picked.filter(function (p) { return !sameSkill(p, name); });
+    if (on) { skillsFor.picked.push(name); }
+  }
+
+  function renderPicked() {
+    var n = skillsFor.picked.length;
+    skillsGo.textContent = n
+      ? "Tailor with " + n + " added skill" + (n === 1 ? "" : "s")
+      : "Tailor without adding skills";
+    skillsChips.innerHTML = skillsFor.picked.filter(function (name) {
+      return !skillsFor.suggestions.some(function (s) { return sameSkill(s.name, name); });
+    }).map(function (name) {
+      return '<button type="button" data-skill="' + esc(name) + '" aria-label="Remove ' +
+        esc(name) + '">' + esc(name) + " &times;</button>";
+    }).join("");
+  }
+
+  function renderSuggestions() {
+    skillsList.innerHTML = skillsFor.suggestions.map(function (s) {
+      return '<li><label><input type="checkbox" value="' + esc(s.name) + '"' +
+        (isPicked(s.name) ? " checked" : "") + "><span><b>" + esc(s.name) + "</b>" +
+        (s.closest ? "<small>Closest in your resume: " + esc(s.closest) + "</small>" : "") +
+        '</span><span class="need ' + (s.importance === "required" ? "required" : "") + '">' +
+        (s.importance === "required" ? "Required" : "Nice to have") + "</span></label></li>";
+    }).join("");
+    renderPicked();
+  }
+
+  function showStatus(text, busy) {
+    skillsStatus.innerHTML = text
+      ? (busy ? '<span class="dot go"></span>' : "") + "<span>" + esc(text) + "</span>" : "";
+  }
+
+  function showSuggestions(list, source) {
+    skillsFor.suggestions = list;
+    if (source === "ai") {
+      showStatus(list.length
+        ? "Suggested by AI (cached for this posting)."
+        : "Nothing missing: your resume covers what this posting asks for.");
+      skillsAgain.textContent = "Ask AI again";
+    } else {
+      showStatus(list.length
+        ? "Instant match (0 tokens)."
+        : "No obvious skills missing (0 tokens). Ask AI to check deeper.");
+      skillsAgain.textContent = "Ask AI for more";
+    }
+    skillsAgain.hidden = false;
+    renderSuggestions();
+  }
+
+  function suggestSkills() {
+    var visit = skillsFor.visit;
+    skillsAgain.hidden = true;
+    showStatus("Comparing the posting with your resume using AI. You do not have to wait.", true);
+    return post("/api/skills/" + skillsFor.job + "/suggest", { language: langSelect.value })
+      .then(function (d) {
+        if (visit === skillsFor.visit) { showSuggestions(d.suggestions, "ai"); }
+      })
+      .catch(function (e) {
+        if (visit !== skillsFor.visit) { return; }
+        showStatus("No AI suggestions: " + e.message);
+        skillsAgain.hidden = false;
+      });
+  }
+
+  function openSkills(job) {
+    var known = state.approved.filter(function (j) { return j.fingerprint === job; })[0];
+    var visit = skillsFor.visit + 1;
+    skillsFor = { job: job, visit: visit, suggestions: [], picked: [] };
+    document.getElementById("skills-job").textContent =
+      known ? known.title + (known.company ? " at " + known.company : "") : "";
+    skillsError.textContent = "";
+    skillsOwn.value = "";
+    skillsGo.disabled = true;    // until what was chosen before is known
+    skillsAgain.hidden = true;
+    showStatus("Loading…", true);
+    renderSuggestions();
+    dialog.showModal();
+    fetch("/api/skills/" + job + "?language=" + encodeURIComponent(langSelect.value))
+      .then(function (r) {
+        return r.json().then(function (d) {
+          if (!r.ok) { throw new Error(d.error || ("HTTP " + r.status)); }
+          return d;
+        });
+      })
+      .then(function (d) {
+        if (visit !== skillsFor.visit) { return; }
+        // Anything typed while this loaded stays.
+        d.chosen.forEach(function (name) { if (!isPicked(name)) { pick(name, true); } });
+        skillsGo.disabled = false;
+        renderPicked();
+        showSuggestions(d.suggestions || [], d.source || "local");
+      })
+      .catch(function (e) {
+        if (visit !== skillsFor.visit) { return; }
+        showStatus("");
+        skillsError.textContent = e.message;
+      });
+  }
+
+  function addOwn() {
+    skillsOwn.value.split(/[,;\n]/).forEach(function (part) {
+      var name = part.trim().replace(/\s+/g, " ");
+      if (name && !isPicked(name)) { pick(name, true); }
+    });
+    skillsOwn.value = "";
+    renderSuggestions();
+  }
+
+  skillsList.addEventListener("change", function (ev) {
+    pick(ev.target.value, ev.target.checked);
+    renderPicked();
+  });
+  skillsChips.addEventListener("click", function (ev) {
+    var btn = ev.target.closest("button");
+    if (!btn) { return; }
+    pick(btn.dataset.skill, false);
+    renderPicked();
+    skillsOwn.focus();
+  });
+  document.getElementById("skills-add").addEventListener("click", function () {
+    addOwn();
+    skillsOwn.focus();
+  });
+  skillsOwn.addEventListener("keydown", function (ev) {
+    // Enter adds the skill; it must not submit and start the tailoring.
+    if (ev.key === "Enter") { ev.preventDefault(); addOwn(); }
+  });
+  skillsAgain.addEventListener("click", suggestSkills);
+  document.getElementById("skills-cancel").addEventListener("click", function () { dialog.close(); });
+  dialog.addEventListener("close", function () { skillsFor.visit += 1; });
+
+  document.getElementById("skills-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    addOwn();    // what is still in the box was meant to be added
+    var job = skillsFor.job;
+    skillsGo.disabled = true;
+    skillsError.textContent = "";
+    post("/api/skills/" + job, { skills: skillsFor.picked })
+      .then(function () {
+        return post("/api/run", { command: "tailor", options: optionsFor("tailor", job) });
+      })
+      .then(function (d) { dialog.close(); attach(d.task, true); })
+      .catch(function (e) { skillsError.textContent = e.message; })
+      .then(function () { skillsGo.disabled = false; });
   });
 
   btnFill.addEventListener("click", function () { instruct("fill"); });
@@ -517,12 +766,17 @@
   // The language outlives a reload. Wrapped because storage throws outright
   // in a private window or with site data blocked.
   var langSelect = document.getElementById("tailor-language");
+  var skillsToggle = document.getElementById("tailor-skills");
   try {
     var saved = localStorage.getItem("jobpipe.language");
     if (saved) { langSelect.value = saved; }
+    skillsToggle.checked = localStorage.getItem("jobpipe.pick_skills") === "1";
   } catch (e) { /* no storage; the default stands */ }
   langSelect.addEventListener("change", function () {
     try { localStorage.setItem("jobpipe.language", langSelect.value); } catch (e) {}
+  });
+  skillsToggle.addEventListener("change", function () {
+    try { localStorage.setItem("jobpipe.pick_skills", skillsToggle.checked ? "1" : "0"); } catch (e) {}
   });
 
   renderTiles();

@@ -42,7 +42,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     applied_at    TEXT,
     notes         TEXT,
     tailored_at   TEXT,
-    output_dir    TEXT
+    output_dir    TEXT,
+    extra_skills  TEXT,
+    skill_suggestions TEXT
 );
 """
 
@@ -70,6 +72,8 @@ OPTIONAL_COLUMNS = {
     "notes": "TEXT",
     "tailored_at": "TEXT",
     "output_dir": "TEXT",
+    "extra_skills": "TEXT",
+    "skill_suggestions": "TEXT",
 }
 
 
@@ -134,6 +138,22 @@ def set_description(conn: sqlite3.Connection, fingerprint: str, description: str
     conn.execute(
         "UPDATE jobs SET description = ? WHERE fingerprint = ?",
         (description, fingerprint),
+    )
+
+
+def save_extra_skills(conn: sqlite3.Connection, fingerprint: str, skills: list[str]) -> None:
+    """The skills you confirmed for this job's resume. An empty list clears them."""
+    conn.execute(
+        "UPDATE jobs SET extra_skills = ? WHERE fingerprint = ?",
+        (json.dumps(skills, ensure_ascii=False) if skills else None, fingerprint),
+    )
+
+
+def save_skill_suggestions(conn: sqlite3.Connection, fingerprint: str, payload: str) -> None:
+    """The model's suggestions, so opening the job again does not pay twice."""
+    conn.execute(
+        "UPDATE jobs SET skill_suggestions = ? WHERE fingerprint = ?",
+        (payload, fingerprint),
     )
 
 

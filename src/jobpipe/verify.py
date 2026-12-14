@@ -13,6 +13,7 @@ checked against the master resume.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 # A number with optional thousands separators, decimal, magnitude suffix
@@ -160,13 +161,19 @@ def _fmt(value: float) -> str:
 
 
 def check_tailoring(
-    resume, tailoring, job_text: str = "", language: str = "en"
+    resume, tailoring, job_text: str = "", language: str = "en",
+    extra_skills: Iterable[str] = (),
 ) -> list[Finding]:
     """Verify a whole `Tailoring` against the master resume.
 
     Returns every problem found. An empty list means the output asserts
     nothing the master doesn't already support.
+
+    `extra_skills` are ones the candidate confirmed for this job. They may be
+    listed as skills and named in the letter; a bullet claiming to have used
+    one is still a finding.
     """
+    confirmed = " ".join(extra_skills).lower()
     findings: list[Finding] = []
     master = resume.full_text()
     by_index = {role.index: role for role in resume.roles}
@@ -241,7 +248,7 @@ def check_tailoring(
     findings += check_vocabulary(master, tailoring.summary, "summary", language)
 
     for skill in tailoring.selected_skills:
-        if skill.lower() not in master.lower():
+        if skill.lower() not in master.lower() and skill.lower() not in confirmed:
             findings.append(
                 Finding("vocabulary", "skills", f"'{skill}' is not in your master resume")
             )
@@ -251,7 +258,7 @@ def check_tailoring(
         # posting, so the posting counts as supporting context here.
         findings += check_numbers(master, tailoring.cover_letter, "cover letter")
         findings += check_vocabulary(
-            master + " " + job_text, tailoring.cover_letter, "cover letter", language
+            f"{master} {job_text} {confirmed}", tailoring.cover_letter, "cover letter", language
         )
 
     return findings

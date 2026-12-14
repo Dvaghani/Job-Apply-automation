@@ -315,16 +315,13 @@ def test_state_gives_an_absolute_folder_path(client, config, tmp_path):
     assert job["folder"] == str(folder.resolve())
 
 
-def test_both_language_resumes_are_listed(client, config, tmp_path):
-    fp, _ = tailored(config, tmp_path)
+def test_an_older_folder_shows_one_resume_under_its_plain_name(client, config, tmp_path):
+    fp, folder = tailored(config, tmp_path)
     job = next(j for j in client.get("/api/state").get_json()["approved"]
                if j["fingerprint"] == fp)
-    assert {"resume.pdf", "resume.de.pdf"} <= set(job["documents"])
-
-
-def test_german_documents_are_servable(client, config, tmp_path):
-    fp, _ = tailored(config, tmp_path)
-    assert client.get(f"/doc/{fp}/resume.de.pdf").status_code == 200
+    assert job["documents"] == ["resume.pdf"]
+    assert client.get(f"/doc/{fp}/resume.pdf").status_code == 200
+    assert (folder / ".work" / "resume.de.pdf").is_file()  # kept, out of sight
 
 
 def test_reveal_opens_the_folder(client, config, tmp_path, monkeypatch):

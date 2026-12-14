@@ -206,14 +206,14 @@ def test_cover_letter_editor_save_and_regenerate(client, config, monkeypatch):
     fp = job.fingerprint()
 
     page = client.get(f"/cover/{fp}").get_data(as_text=True)
-    assert "Cover letter" in page and "Regenerate with AI" in page
+    assert "Cover letter" in page and "Change with AI" in page
 
     saved = client.post(f"/api/cover/{fp}/save", json={
         "text": "Dear Hiring Team,\n\nI built the ledger.\n\nKind regards,\nAda"})
     assert saved.status_code == 200
     folder = saved.get_json()["folder"]
-    assert "I built the ledger" in open(f"{folder}/cover-letter.md").read()
-    assert "I built the ledger" in open(f"{folder}/cover-letter.html").read()
+    assert "I built the ledger" in open(f"{folder}/.work/cover-letter.md").read()
+    assert "I built the ledger" in open(f"{folder}/.work/cover-letter.html").read()
 
     class CoverBackend:
         name = "fake"
