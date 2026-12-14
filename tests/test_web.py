@@ -885,6 +885,38 @@ def test_a_pasted_job_needs_a_title_and_a_description(client):
     assert client.post("/api/add", json={"description": "X"}).status_code == 400
 
 
+def test_an_unsolicited_application_lands_in_ready_to_apply(client, config):
+    resp = client.post("/api/add", json={
+        "kind": "unsolicited", "title": "Embedded Engineer", "company": "Acme GmbH",
+        "company_info": "Acme builds radar sensors.", "contact": "Jana Weber",
+    })
+    data = resp.get_json()
+    assert resp.status_code == 200, data
+    assert [j["fingerprint"] for j in data["approved"]] == [data["fingerprint"]]
+    conn = db.connect(config.db_path)
+    row = db.get(conn, data["fingerprint"])
+    assert row["source"] == "unsolicited"
+    assert "Acme builds radar sensors." in row["description"]
+
+
+@pytest.mark.parametrize("body", [
+    {"title": "Engineer", "company_info": "Radars."},              # no company
+    {"company": "Acme", "company_info": "Radars."},                # no role
+    {"title": "Engineer", "company": "Acme"},                      # nothing to tailor from
+])
+def test_an_unsolicited_application_needs_role_company_and_text(client, body):
+    resp = client.post("/api/add", json={"kind": "unsolicited", **body})
+    assert resp.status_code == 400
+
+
+def test_an_unsolicited_application_may_skip_the_profile(client):
+    resp = client.post("/api/add", json={
+        "kind": "unsolicited", "title": "Engineer", "company": "Acme",
+        "description": "Firmware work.",
+    })
+    assert resp.status_code == 200
+
+
 def test_a_pasted_link_must_be_http(client):
     resp = client.post("/api/add", json={
         "title": "X", "description": "Y", "url": "javascript:alert(1)",

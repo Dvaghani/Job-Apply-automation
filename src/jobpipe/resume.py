@@ -749,6 +749,17 @@ SUBJECT = {
     "de": "Bewerbung als {title}",
 }
 
+# For a role the company never advertised.
+SUBJECT_UNSOLICITED = {
+    "en": "Unsolicited application: {title}",
+    "de": "Initiativbewerbung als {title}",
+}
+
+
+def _subject(language: str, unsolicited: bool) -> str:
+    table = SUBJECT_UNSOLICITED if unsolicited else SUBJECT
+    return table.get(language, table["en"])
+
 LETTER_SHELL = """<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <title>{name} — {subject}</title>
@@ -792,7 +803,7 @@ def letter_date(language: str = "en", city: str = "", today=None) -> str:
 
 def render_cover_html(
     resume: Resume, text: str, company: str = "", job_title: str = "",
-    language: str = "en", today=None,
+    language: str = "en", today=None, unsolicited: bool = False,
 ) -> str:
     """Lay the cover letter out as a letter.
 
@@ -818,7 +829,7 @@ def render_cover_html(
         recipient=f'<div class="to">{_escape(to)}</div>\n' if to else "",
         date=_escape(letter_date(language, city, today)),
         subject=_escape(
-            SUBJECT.get(language, SUBJECT["en"]).format(title=job_title)
+            _subject(language, unsolicited).format(title=job_title)
         ),
         body=letter_body_html(text),
     )

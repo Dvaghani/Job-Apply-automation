@@ -9,7 +9,8 @@ import pytest
 from jobpipe import cli, db, enrich
 from jobpipe.config import Config
 from jobpipe.models import (
-    STATUS_APPLIED, STATUS_APPROVED, STATUS_REJECTED, Job, manual_job,
+    STATUS_APPLIED, STATUS_APPROVED, STATUS_REJECTED, Job, is_unsolicited, manual_job,
+    unsolicited_job,
 )
 from jobpipe.sources import adzuna
 
@@ -196,6 +197,75 @@ def test_jobpipe_add_reads_the_description_from_stdin(tmp_path, monkeypatch, cap
     (row,) = db.by_status(conn, STATUS_APPROVED)
     assert row["title"] == "Tester"
     assert row["description"] == "Line one.\nLine two."
+
+
+def test_an_unsolicited_application_carries_the_company_profile(conn):
+    job = unsolicited_job(
+        "Embedded Engineer", "Acme GmbH",
+        company_info="Acme builds radar sensors for trains.",
+        description="Firmware for their sensor line.",
+        contact="Jana Weber",
+    )
+    assert db.add_manual(conn, job) == "inserted"
+    row = db.get(conn, job.fingerprint())
+    assert is_unsolicited(row)
+    assert row["status"] == STATUS_APPROVED
+    text = row["description"]
+    assert "Unsolicited application" in text
+    assert "Contact person: Jana Weber" in text
+    assert "Acme builds radar sensors" in text
+    assert "Firmware for their sensor line." in text
+    # Profile first, then the role: the order the prompt reads them in.
+    assert text.index("About the company") < text.index("The role I am aiming for")
+
+
+def test_an_unsolicited_application_needs_no_role_text(conn):
+    job = unsolicited_job("Engineer", "Acme", company_info="Makes radars.")
+    assert "The role I am aiming for" not in job.description
+    assert "Makes radars." in job.description
+
+
+def test_re_adding_by_hand_switches_between_the_two_kinds(conn):
+    db.add_manual(conn, manual_job("Engineer", "A posting.", "Acme"))
+    db.add_manual(conn, unsolicited_job("Engineer", "Acme", company_info="Radars."))
+    assert db.get(conn, manual_job("Engineer", "x", "Acme").fingerprint())["source"] == "unsolicited"
+
+
+def test_a_board_job_is_not_relabelled_unsolicited(conn):
+    fetched = adzuna_job()
+    db.upsert_job(conn, fetched)
+    db.add_manual(conn, unsolicited_job("Engineer", "Legrand", company_info="x"))
+    assert db.get(conn, fetched.fingerprint())["source"] == "adzuna"
+
+
+def test_is_unsolicited_tolerates_rows_without_a_source():
+    assert not is_unsolicited({"title": "x"})
+    assert not is_unsolicited({"source": None})
+
+
+def test_jobpipe_add_unsolicited_reads_the_company_profile(tmp_path, capsys):
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(f"db_path: {tmp_path / 'jobs.db'}\n", encoding="utf-8")
+    info = tmp_path / "acme.md"
+    info.write_text("Acme builds radar sensors.", encoding="utf-8")
+
+    rc = cli.main(["-c", str(cfg_path), "add", "--unsolicited", "--title", "Engineer",
+                   "--company", "Acme", "--company-info-file", str(info),
+                   "--contact", "Jana Weber"])
+    assert rc == 0
+    conn = db.connect(tmp_path / "jobs.db")
+    (row,) = db.by_status(conn, STATUS_APPROVED)
+    assert is_unsolicited(row)
+    assert "Acme builds radar sensors." in row["description"]
+
+
+def test_jobpipe_add_unsolicited_needs_a_company(tmp_path):
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(f"db_path: {tmp_path / 'jobs.db'}\n", encoding="utf-8")
+    info = tmp_path / "acme.md"
+    info.write_text("Profile.", encoding="utf-8")
+    assert cli.main(["-c", str(cfg_path), "add", "--unsolicited", "--title", "Engineer",
+                     "--company-info-file", str(info)]) == 2
 
 
 def test_jobpipe_add_refuses_an_empty_description(tmp_path, monkeypatch):

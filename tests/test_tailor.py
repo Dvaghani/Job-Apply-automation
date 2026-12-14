@@ -747,6 +747,34 @@ def test_an_unnamed_employer_is_never_printed_or_named(master, company):
     assert "Company: not stated" in prompt and company not in prompt
 
 
+def test_an_unsolicited_job_tells_the_model_there_is_no_posting(master):
+    prompt = tailor.build_prompt(master, row(source="unsolicited"), cover_letter=True)
+    assert "<unsolicited_application>" in prompt
+    assert "has NOT advertised this role" in prompt
+    # Before the closing instruction, like the other blocks.
+    assert prompt.index("<unsolicited_application>") < prompt.index("Tailor the resume")
+
+
+def test_an_advertised_job_gets_no_unsolicited_block(master):
+    for source in ("manual", "adzuna", None):
+        prompt = tailor.build_prompt(master, row(source=source), cover_letter=True)
+        assert "<unsolicited_application>" not in prompt
+    assert "<unsolicited_application>" not in tailor.build_prompt(
+        master, row(), cover_letter=True)
+
+
+@pytest.mark.parametrize("language, subject", [
+    ("en", "Unsolicited application: Engineer"),
+    ("de", "Initiativbewerbung als Engineer"),
+])
+def test_an_unsolicited_letter_says_so_in_its_subject(master, language, subject):
+    html = resume_mod.render_cover_html(
+        master, "Hi", "Acme", "Engineer", language, unsolicited=True)
+    assert subject in html
+    plain = resume_mod.render_cover_html(master, "Hi", "Acme", "Engineer", language)
+    assert subject not in plain
+
+
 def test_a_named_employer_is_still_the_recipient(master):
     html = resume_mod.render_cover_html(master, "Hi", "Unknown Worlds", "Engineer")
     assert '<div class="to">Unknown Worlds</div>' in html

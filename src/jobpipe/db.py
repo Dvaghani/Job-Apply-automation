@@ -183,10 +183,15 @@ def add_manual(conn: sqlite3.Connection, job: Job) -> str:
         UPDATE jobs
         SET description = ?,
             url = CASE WHEN ? != '' THEN ? ELSE url END,
-            location = CASE WHEN ? != '' THEN ? ELSE location END
+            location = CASE WHEN ? != '' THEN ? ELSE location END,
+            -- Re-added by hand as the other kind: follow it. A job a board
+            -- listed stays that board's — it was advertised after all.
+            source = CASE WHEN source IN ('manual', 'unsolicited') THEN ?
+                          ELSE source END
         WHERE fingerprint = ?
         """,
-        (job.description, job.url, job.url, job.location, job.location, fp),
+        (job.description, job.url, job.url, job.location, job.location,
+         job.source, fp),
     )
     if existing["status"] != STATUS_APPLIED:
         set_status(conn, fp, STATUS_APPROVED)

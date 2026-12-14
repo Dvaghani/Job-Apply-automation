@@ -78,6 +78,14 @@
   .add label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:650}
   .add label.full{grid-column:1/-1}
   .add textarea{min-height:150px}
+  .add .kind{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap}
+  .add .kind label{flex-direction:row;align-items:center;gap:8px;font-weight:600;
+    padding:8px 14px;border:1px solid var(--line, #333);border-radius:999px;cursor:pointer}
+  .add .kind label:has(input:checked){border-color:var(--accent, #7c5cff);
+    background:color-mix(in srgb, var(--accent, #7c5cff) 18%, transparent)}
+  .add [data-only-for]{display:none}
+  .add.unsolicited [data-only-for="unsolicited"]{display:flex}
+  .add .hint{grid-column:1/-1;margin:-4px 0 0}
   @media(max-width:640px){.add{grid-template-columns:1fr}}
   .note{color:var(--muted);font-size:13.5px;margin-top:12px}
 
@@ -210,14 +218,32 @@
 
   <h2>Add a job by hand</h2>
   <form class="card add" id="add-form" autocomplete="off">
-    <label>Job title *<input type="text" name="title" required maxlength="300"
+    <div class="kind" role="radiogroup" aria-label="What are you adding?">
+      <label><input type="radio" name="kind" value="posting" checked> A job posting</label>
+      <label><input type="radio" name="kind" value="unsolicited">
+        Unsolicited application (no posting)</label>
+    </div>
+    <p class="hint muted small" data-only-for="unsolicited">
+      Writing to a company that has not advertised a role. Paste what you know
+      about the company and the kind of role you want. The resume and cover letter
+      are tailored to that, and the letter says it is an unsolicited application.</p>
+    <label><span id="add-title-label">Job title *</span>
+      <input type="text" name="title" required maxlength="300"
       placeholder="Embedded Software Engineer"></label>
-    <label>Company<input type="text" name="company" maxlength="300"
+    <label><span id="add-company-label">Company</span>
+      <input type="text" name="company" maxlength="300"
       placeholder="Acme GmbH"></label>
-    <label>Link to the posting<input type="url" name="url" placeholder="https://…"></label>
+    <label><span id="add-url-label">Link to the posting</span>
+      <input type="url" name="url" placeholder="https://…"></label>
     <label>Location<input type="text" name="location" maxlength="300"
       placeholder="Chemnitz"></label>
-    <label class="full">Job description *
+    <label data-only-for="unsolicited">Contact person
+      <input type="text" name="contact" maxlength="300"
+      placeholder="Ms Jana Weber, Head of Engineering"></label>
+    <label class="full" data-only-for="unsolicited">Company profile
+      <textarea name="company_info"
+        placeholder="What the company does: products, customers, tech stack, teams, locations, news, values. Paste from their website or LinkedIn."></textarea></label>
+    <label class="full"><span id="add-desc-label">Job description *</span>
       <textarea name="description" required
         placeholder="Paste the whole posting — responsibilities, requirements, everything."></textarea></label>
     <div class="row" style="grid-column:1/-1">
@@ -227,7 +253,8 @@
       <span class="muted small" id="add-msg"></span>
     </div>
   </form>
-  <p class="note">For a posting no source found. It goes straight to
+  <p class="note">For a posting no source found, or an unsolicited application
+    to a company that has not advertised anything. It goes straight to
     <b>approved</b>. Same title and company as a job already here replaces
     that job's description instead of adding a second copy.</p>
 
@@ -564,6 +591,51 @@
   // so it is offered in the same click, with the options set above.
   var addForm = document.getElementById("add-form");
   var addMsg = document.getElementById("add-msg");
+
+  // A posting or an unsolicited application: the same form, different
+  // labels, and for the latter the company profile instead of a required
+  // description.
+  var ADD_TEXT = {
+    posting: {
+      title: "Job title *", company: "Company", url: "Link to the posting",
+      desc: "Job description *",
+      descHint: "Paste the whole posting — responsibilities, requirements, everything.",
+      button: "Add job"
+    },
+    unsolicited: {
+      title: "Role you are aiming for *", company: "Company *",
+      url: "Company website", desc: "About the role you want",
+      descHint: "What you would do there and why you fit: the team, the tasks, the " +
+                "skills that matter. Optional if the company profile says enough.",
+      button: "Add unsolicited application"
+    }
+  };
+
+  function addKind() {
+    var picked = addForm.querySelector('input[name="kind"]:checked');
+    return picked ? picked.value : "posting";
+  }
+
+  function showAddKind() {
+    var kind = addKind();
+    var text = ADD_TEXT[kind];
+    var unsolicited = kind === "unsolicited";
+    addForm.classList.toggle("unsolicited", unsolicited);
+    document.getElementById("add-title-label").textContent = text.title;
+    document.getElementById("add-company-label").textContent = text.company;
+    document.getElementById("add-url-label").textContent = text.url;
+    document.getElementById("add-desc-label").textContent = text.desc;
+    document.getElementById("add-btn").textContent = text.button;
+    addForm.elements.description.placeholder = text.descHint;
+    addForm.elements.description.required = !unsolicited;
+    addForm.elements.company.required = unsolicited;
+  }
+
+  addForm.querySelectorAll('input[name="kind"]').forEach(function (radio) {
+    radio.addEventListener("change", showAddKind);
+  });
+  showAddKind();
+
   addForm.addEventListener("submit", function (ev) {
     ev.preventDefault();
     var data = {};
@@ -578,8 +650,13 @@
         state.approved = d.approved;
         renderTiles();
         renderApproved();
+        // Keep the kind picked: several unsolicited letters are often written in a row.
+        var kind = addKind();
         addForm.reset();
+        addForm.querySelector('input[name="kind"][value="' + kind + '"]').checked = true;
+        showAddKind();
         addMsg.textContent = (d.outcome === "inserted" ? "Added" : "Updated the existing job") +
+          (kind === "unsolicited" ? " as an unsolicited application" : "") +
           " — it is under Ready to apply.";
         if (document.getElementById("add-tailor").checked) {
           post("/api/run", { command: "tailor", options: optionsFor("tailor", d.fingerprint) })

@@ -39,6 +39,7 @@ from .models import (
     STATUS_REJECTED,
     STATUS_SCORED,
     manual_job,
+    unsolicited_job,
 )
 from .resume import ResumeError
 
@@ -479,26 +480,49 @@ def create_app(
     def api_add():
         """Add a job from a pasted title and description, approved.
 
+        With `kind: "unsolicited"` it is a role nobody advertised: the
+        company profile and the role you aim for stand in for the posting.
+
         For the posting no source found — a company site, a referral, a
         LinkedIn listing — and for replacing a cut-off description: the
         same title and company as a fetched job updates that job instead.
         """
         body = request.get_json(silent=True) or {}
+        unsolicited = body.get("kind") == "unsolicited"
         fields = {
             key: str(body.get(key) or "").strip()
             for key in ("title", "company", "url", "location", "description")
         }
-        if not fields["title"] or not fields["description"]:
+        extra = {
+            key: str(body.get(key) or "").strip()
+            for key in ("company_info", "contact")
+        }
+        if unsolicited:
+            # No posting to paste: the role you aim for, the company you
+            # write to, and something about either to tailor from.
+            if not fields["title"] or not fields["company"]:
+                return jsonify(
+                    error="an unsolicited application needs the role you are "
+                          "aiming for and the company"
+                ), 400
+            if not fields["description"] and not extra["company_info"]:
+                return jsonify(
+                    error="add the company profile or a description of the role "
+                          "— the tailoring is built from them"
+                ), 400
+        elif not fields["title"] or not fields["description"]:
             return jsonify(error="a job needs both a title and a description"), 400
-        if len(fields["description"]) > MAX_PASTED_DESCRIPTION:
+        if len(fields["description"]) + len(extra["company_info"]) > MAX_PASTED_DESCRIPTION:
             return jsonify(error="that description is too long to be one posting"), 400
         for key in ("title", "company", "location"):
             if len(fields[key]) > MAX_PASTED_FIELD:
                 return jsonify(error=f"the {key} is too long"), 400
+        if len(extra["contact"]) > MAX_PASTED_FIELD:
+            return jsonify(error="the contact person is too long"), 400
         if fields["url"] and not fields["url"].lower().startswith(("http://", "https://")):
             return jsonify(error="the link must start with http:// or https://"), 400
 
-        job = manual_job(**fields)
+        job = unsolicited_job(**fields, **extra) if unsolicited else manual_job(**fields)
         outcome = db.add_manual(conn(), job)
         conn().commit()
         return jsonify(
