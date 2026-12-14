@@ -45,6 +45,14 @@ HEADINGS = {
 }
 
 
+# The order every format prints them in. A section with nothing in it is left
+# out, heading included.
+SECTION_ORDER = (
+    "summary", "skills", "experience", "projects", "education", "languages",
+    "interests",
+)
+
+
 def headings(language: str) -> dict:
     return HEADINGS.get(language, HEADINGS["en"])
 
@@ -325,6 +333,12 @@ def contact_links(basics: dict) -> list[dict]:
     return list(links.values())
 
 
+def resume_summary(resume: Resume, tailored) -> str:
+    """The summary written for this posting, or the master's own."""
+    written = (getattr(tailored, "summary", "") or "").strip()
+    return written or str(resume.basics.get("summary") or "").strip()
+
+
 def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
     """Render a tailored resume to Markdown.
 
@@ -351,6 +365,14 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
     if contact:
         lines += ["", " · ".join(contact)]
 
+    header = lines
+    parts: dict[str, list[str]] = {name: [] for name in SECTION_ORDER}
+
+    summary = resume_summary(resume, tailored)
+    if summary:
+        parts["summary"] += ["", "## " + h["summary"], "", summary]
+
+    lines = parts["experience"]
     selected = {r.role_index: r for r in tailored.roles}
     if selected:
         lines += ["", "## " + h["experience"]]
@@ -374,6 +396,7 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
     # That is deliberate: it is the reason these sections need no verification
     # pass — there is no route by which a project or a thesis could acquire a
     # claim you did not write yourself.
+    lines = parts["education"]
     if resume.education:
         lines += ["", "## " + h["education"]]
         for edu in resume.education:
@@ -402,7 +425,8 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
                 lines += [f"- {item}" for item in edu["highlights"]]
 
     if tailored.selected_skills:
-        lines += ["", "## " + h["skills"], "", ", ".join(tailored.selected_skills)]
+        parts["skills"] += [
+            "", "## " + h["skills"], "", ", ".join(tailored.selected_skills)]
 
     if resume.languages:
         spoken = ", ".join(
@@ -411,8 +435,9 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
             if item.get("language")
         )
         if spoken:
-            lines += ["", "## " + h["languages"], "", spoken]
+            parts["languages"] += ["", "## " + h["languages"], "", spoken]
 
+    lines = parts["projects"]
     entries = resolve_projects(resume, tailored)
     if entries:
         lines += ["", "## " + h["projects"]]
@@ -429,9 +454,10 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
 
     interests = resume_interests(resume)
     if interests:
-        lines += ["", "## " + h["interests"], "", ", ".join(interests)]
+        parts["interests"] += ["", "## " + h["interests"], "", ", ".join(interests)]
 
-    return "\n".join(lines).strip() + "\n"
+    body = [line for name in SECTION_ORDER for line in parts[name]]
+    return "\n".join(header + body).strip() + "\n"
 
 
 HTML_SHELL = """<!doctype html>
@@ -1007,8 +1033,8 @@ def render_latex(
     """Render a tailored resume to a standalone LaTeX document.
 
     Like `render_markdown`, only the bullets the tailoring selected are
-    emitted; education, projects and languages are copied from the master.
-    The layout has no summary, so the page opens on the first job.
+    emitted; education and languages are copied from the master. Sections
+    come in SECTION_ORDER.
     """
     h = headings(language)
     preamble = (
@@ -1019,8 +1045,18 @@ def render_latex(
     for key, value in preset.items():
         preamble = preamble.replace(f"@{key}@", value)
     out = [preamble]
-    lines = _latex_header(resume)
+    header = _latex_header(resume)
+    parts: dict[str, list[str]] = {name: [] for name in SECTION_ORDER}
 
+    summary = resume_summary(resume, tailored)
+    if summary:
+        parts["summary"] += [
+            f"\\section{{{latex_escape(h['summary'])}}}",
+            f"{latex_escape(summary)}\\par",
+            "",
+        ]
+
+    lines = parts["experience"]
     selected = {r.role_index: r for r in tailored.roles}
     chosen_roles = [
         (role, selected[role.index]) for role in resume.roles
@@ -1046,6 +1082,7 @@ def render_latex(
                 lines += _latex_bullets([bullet.text for bullet in bullets])
             lines.append("")
 
+    lines = parts["education"]
     if resume.education:
         lines.append(f"\\section{{{latex_escape(h['education'])}}}")
         for n, edu in enumerate(resume.education):
@@ -1071,7 +1108,7 @@ def render_latex(
                 lines += _latex_bullets(edu["highlights"])
             lines.append("")
 
-    lines += _latex_skills(resume, tailored, h["skills"], preset["ROWGAP"])
+    parts["skills"] += _latex_skills(resume, tailored, h["skills"], preset["ROWGAP"])
 
     spoken = [
         f"\\textbf{{{latex_escape(item['language'])}}}\\newline "
@@ -1080,12 +1117,13 @@ def render_latex(
         if item.get("language")
     ]
     if spoken:
-        lines += [
+        parts["languages"] += [
             f"\\section{{{latex_escape(h['languages'])}}}",
             *_latex_grid(spoken, 2, 0.04, "0pt"),
             "",
         ]
 
+    lines = parts["projects"]
     entries = resolve_projects(resume, tailored)
     if entries:
         lines.append(f"\\section{{{latex_escape(h['projects'])}}}")
@@ -1133,13 +1171,14 @@ def render_latex(
             + latex_escape(name)
             for name in interests
         ]
-        lines += [
+        parts["interests"] += [
             f"\\section{{{latex_escape(h['interests'])}}}",
             *_latex_grid(cells, 3, 0.035, "4pt"),
             "",
         ]
 
-    out.append("\n".join(lines))
+    body = [line for name in SECTION_ORDER for line in parts[name]]
+    out.append("\n".join(header + body))
     out.append("\n\\end{document}\n")
     return "\n".join(out)
 

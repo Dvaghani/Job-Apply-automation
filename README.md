@@ -508,7 +508,8 @@ anything it left out, in the master's own words. Education (including your
 thesis), languages and skills are copied from the master verbatim rather than
 rewritten, which is why they need no verification pass. A resume opens on a
 summary written for the posting, falling back to the master's own
-`basics.summary`. Output lands in `applications/<company>-<title>/`:
+`basics.summary`. Interests come from the review page after an upload, and stay
+when you upload a newer resume that lists none. Output lands in `applications/<company>-<title>/`:
 
 ```
 resume.pdf   the one that gets uploaded
@@ -530,7 +531,9 @@ language it was made in. Change the text and press **Save** to rebuild
 with `pdflatex`; that PDF is what a form uploads and what the dashboard
 links to. The layout reproduces a FlowCV resume: Open Sans, a rounded headshot
 top right (`basics.image` in the master, relative to it), contact details behind
-icons, black section rules, no summary. It needs `texlive-opensans`,
+icons, black section rules. The sections are always in this order: summary,
+skills, experience, projects, education, languages, interests
+(`SECTION_ORDER`); an empty one is left out. It needs `texlive-opensans`,
 `texlive-fontawesome5`, `texlive-pgf` and `texlive-needspace` on Fedora.
 
 The .tex is generated, not hand-maintained — edit `resume.json` or the

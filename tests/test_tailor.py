@@ -750,3 +750,16 @@ def test_an_unnamed_employer_is_never_printed_or_named(master, company):
 def test_a_named_employer_is_still_the_recipient(master):
     html = resume_mod.render_cover_html(master, "Hi", "Unknown Worlds", "Engineer")
     assert '<div class="to">Unknown Worlds</div>' in html
+
+
+def test_the_prompt_asks_for_a_summary_and_shows_the_masters(tmp_path):
+    import json as _json
+
+    from jobpipe import resume as resume_mod
+
+    path = tmp_path / "r.json"
+    path.write_text(_json.dumps({
+        "basics": {"name": "Ada", "summary": "Builds engines."},
+        "work": [{"name": "Acme", "position": "Eng", "highlights": ["A."]}]}), encoding="utf-8")
+    assert "Write a `summary`" in tailor.SYSTEM
+    assert "Builds engines." in tailor._resume_for_prompt(resume_mod.load(path))

@@ -322,3 +322,26 @@ def test_onboarding_save_is_atomic_keeps_permissions_and_cleans_temp_on_failure(
         onboarding.save_resume(config, RESUME)
     assert resume_path.read_text(encoding="utf-8") == before
     assert not list(resume_path.parent.glob("*.tmp"))
+
+
+def test_interests_survive_saving_and_a_new_upload_without_any(client, config, monkeypatch):
+    mine = [{"name": "Wandern & Fußball", "keywords": []}]
+    onboarding.save_resume(config, {**RESUME, "interests": mine})
+    assert json.loads(open(config.resume_path, encoding="utf-8").read())["interests"] == mine
+
+    def upload(found):
+        monkeypatch.setattr(onboarding, "backend_for", lambda cfg, bid: (object(), "fake"))
+        monkeypatch.setattr(onboarding, "parse_resume_text",
+                            lambda backend, text: {**RESUME, "interests": found})
+        reply = client.post("/api/onboarding/parse", json={"text": "a resume"})
+        return reply.get_json()["resume"]["interests"]
+
+    assert upload([]) == mine
+    assert upload([{"name": "Chess"}]) == [{"name": "Chess"}]
+    # Cleared on the review page means cleared.
+    onboarding.save_resume(config, {**RESUME, "interests": []})
+    assert upload([]) == []
+
+
+def test_the_first_upload_has_no_interests_to_keep(config):
+    assert onboarding.keep_interests(config, {"interests": []}) == {"interests": []}

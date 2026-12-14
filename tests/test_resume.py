@@ -434,19 +434,21 @@ def test_the_html_inlines_the_photo(tmp_path):
     assert 'src="data:image/png;base64,' in html
 
 
-def test_sections_follow_the_flowcv_order(tmp_path):
+def test_sections_follow_one_order_in_every_format(tmp_path):
     data = json.loads(json.dumps(MASTER))
     data["languages"] = [{"language": "English", "fluency": "Fluent"}]
     data["projects"] = [{"name": "P", "highlights": ["One."]}]
     data["interests"] = [{"name": "hiking"}]
     path = tmp_path / "r.json"
     path.write_text(json.dumps(data))
-    out = tex(load(path), T([R(0, [B(0, "x")])], skills=["Python"]))
-    headings = re.findall(r"\\section\{(.+?)\}", out)
-    assert headings == [
-        "Professional Experience", "Education", "Technical Skills",
-        "Languages", "Projects", "Interests",
+    tailored = T([R(0, [B(0, "x")])], skills=["Python"])
+    expected = [
+        "Summary", "Technical Skills", "Professional Experience", "Projects",
+        "Education", "Languages", "Interests",
     ]
+    assert re.findall(r"\\section\{(.+?)\}", tex(load(path), tailored)) == expected
+    md = render_markdown(load(path), tailored)
+    assert re.findall(r"^## (.+)$", md, re.M) == expected
 
 
 def _grouped(tmp_path):
@@ -476,12 +478,18 @@ def test_a_block_with_no_bullets_prints_no_heading(tmp_path):
     assert "Block B" not in out
 
 
-def test_the_layout_prints_no_summary(master):
-    """Even when an older saved tailoring still carries one."""
+@pytest.mark.parametrize("written, own, printed", [
+    ("For this job & you.", "My own.", "For this job"), ("", "My own.", "My own."), (" ", "", None)])
+def test_the_summary_is_the_tailored_one_or_the_masters(tmp_path, written, own, printed):
+    data = json.loads(json.dumps(MASTER))
+    data["basics"]["summary"] = own
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(data))
     tailoring = T([R(0, [B(0, "Built a ledger.")])])
-    tailoring.summary = "Backend engineer."
-    assert "Backend engineer." not in resume.render_latex(master, tailoring)
-    assert "Backend engineer." not in resume.render_markdown(master, tailoring)
+    tailoring.summary = written
+    for out in (tex(load(path), tailoring), render_markdown(load(path), tailoring)):
+        assert ("Summary" in out) == (printed is not None)
+        assert printed is None or printed in out
 
 
 def test_only_the_selected_bullets_are_rendered(master):

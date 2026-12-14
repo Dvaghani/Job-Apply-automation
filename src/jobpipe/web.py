@@ -684,7 +684,8 @@ def create_app(
             return jsonify(error="upload a resume file or paste its text"), 400
         try:
             backend, chosen = onboarding.backend_for(config, backend_id)
-            resume = onboarding.parse_resume_text(backend, text)
+            resume = onboarding.keep_interests(
+                config, onboarding.parse_resume_text(backend, text))
         except Exception as exc:  # backend missing, signed out, bad reply
             return jsonify(error=str(exc)), 502
         return jsonify(ok=True, backend=chosen, resume=resume)

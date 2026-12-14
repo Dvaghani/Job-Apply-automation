@@ -225,6 +225,10 @@
         field("Level","l"+i+"-flu",l.fluency)+'</div></div>';
     }).join("");
 
+    html+='<h2>Interests</h2><div class="entry"><label class="f">One per line. Leave empty to print none.'+
+      '<textarea id="interests" rows="4">'+
+      esc((resume.interests||[]).map(function(x){return x.name;}).join("\n"))+'</textarea></label></div>';
+
     document.getElementById("form-view").innerHTML=html;
     document.getElementById("json-view").value=JSON.stringify(resume,null,2);
   }
@@ -244,11 +248,14 @@
     (out.education||[]).forEach(function(e,i){e.institution=val("e"+i+"-inst");
       e.studyType=val("e"+i+"-type");e.area=val("e"+i+"-area");e.endDate=val("e"+i+"-end");});
     (out.skills||[]).forEach(function(s,i){s.name=val("sk"+i+"-name");
-      s.keywords=val("sk"+i+"-kw").split(",").map(function(x){return x.trim();}).filter(Boolean);});
+      // Not at a comma in brackets: "CI/CD (GitHub Actions, GitLab CI)" is one skill.
+      s.keywords=val("sk"+i+"-kw").split(/,(?![^(]*\))/).map(function(x){return x.trim();}).filter(Boolean);});
     (out.projects||[]).forEach(function(p,i){p.name=val("p"+i+"-name");
       p.url=val("p"+i+"-url");p.description=val("p"+i+"-desc");p.highlights=lines("p"+i+"-hl");});
     (out.languages||[]).forEach(function(l,i){l.language=val("l"+i+"-lang");
       l.fluency=val("l"+i+"-flu");});
+    out.interests=lines("interests").map(function(name){
+      return (out.interests||[]).filter(function(x){return x.name===name;})[0]||{name:name};});
     return out;
   }
   document.getElementById("tab-form").addEventListener("click",function(){

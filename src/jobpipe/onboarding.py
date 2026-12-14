@@ -243,6 +243,11 @@ class LanguageEntry(BaseModel):
     fluency: str = ""
 
 
+class InterestEntry(BaseModel):
+    name: str = ""
+    keywords: list[str] = Field(default_factory=list)
+
+
 class ParsedResume(BaseModel):
     basics: Basics = Field(default_factory=Basics)
     work: list[WorkEntry] = Field(default_factory=list)
@@ -250,6 +255,8 @@ class ParsedResume(BaseModel):
     skills: list[SkillGroup] = Field(default_factory=list)
     projects: list[ProjectEntry] = Field(default_factory=list)
     languages: list[LanguageEntry] = Field(default_factory=list)
+    interests: list[InterestEntry] = Field(
+        default_factory=list, description="Hobbies and interests, only if the resume lists them")
 
 
 PARSE_SYSTEM = """You convert a resume into structured JSON. Transcribe, do \
@@ -418,6 +425,22 @@ def _atomic_write(
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def keep_interests(config, resume: dict) -> dict:
+    """An uploaded resume without interests starts from the ones saved before.
+
+    Most resumes list none, so a new upload would silently drop what was
+    typed in by hand. The review page shows them, where they can be cleared.
+    """
+    if resume.get("interests"):
+        return resume
+    try:
+        saved = json.loads(Path(config.resume_path).read_text(encoding="utf-8"))
+        before = ParsedResume.model_validate({"interests": saved.get("interests") or []})
+    except (OSError, ValueError, AttributeError):  # none yet, or unreadable
+        return resume
+    return {**resume, "interests": before.model_dump()["interests"]}
 
 
 def save_resume(config, resume: dict) -> dict:

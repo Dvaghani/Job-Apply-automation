@@ -102,6 +102,11 @@ rest; a wall of decimals reads as a lab report and a recruiter's eye slides \
 straight off it. Any number you do keep must appear in the master exactly as \
 the master states it — you may drop a number, never change one.
 - Lead each bullet with the outcome, not the activity.
+- Write a `summary` of 2-3 sentences, at most 400 characters, aimed at this \
+role: the master's own summary, if it has one, with what matters most for THIS \
+posting first. It is the first thing read, so it says why this candidate fits. \
+Every claim and number in it must be in the master. No "I", and do not restate \
+the name, the location or any contact detail: the header above prints them.
 - Order skills by relevance to the posting; include only skills the master \
 already lists.
 - In `projects`, return EVERY project the master lists, most relevant to \
@@ -192,8 +197,10 @@ class TailoredProject(BaseModel):
 
 
 class Tailoring(BaseModel):
-    # The layout prints no summary. Kept so older saved tailorings still load.
-    summary: str = Field(default="", description="Leave empty")
+    # Optional so that tailorings saved while the layout had none still load;
+    # they print the master's own.
+    summary: str = Field(
+        default="", description="2-3 sentences for the top of the resume, aimed at this posting")
     roles: list[TailoredRole]
     selected_skills: list[str] = Field(description="Relevant skills, most relevant first")
     cover_letter: str = Field(default="", description="Cover letter, or empty if not requested")
@@ -228,6 +235,8 @@ class Tailoring(BaseModel):
 def _resume_for_prompt(resume: Resume) -> str:
     """Render the master with explicit indices, so the model can cite them."""
     lines = [f"Name: {resume.name}", ""]
+    if resume.basics.get("summary"):
+        lines += [f"SUMMARY:\n  {resume.basics['summary']}", ""]
     lines.append("WORK (role_index / bullet source_index):")
     for role in resume.roles:
         lines.append(f"\n[role {role.index}] {role.position} — {role.name} ({role.dates})")
@@ -270,12 +279,12 @@ LANGUAGE_INSTRUCTION = {
     # its cue from the posting and writes a German letter for a German job —
     # which is a reasonable guess, and not what was asked for.
     "en": (
-        "\n\nWrite every piece of output — bullets and cover letter — "
+        "\n\nWrite every piece of output — summary, bullets and cover letter — "
         "in English, even when the posting itself is written in another "
         "language."
     ),
     "de": (
-        "\n\nWrite every piece of output — bullets and cover letter — "
+        "\n\nWrite every piece of output — summary, bullets and cover letter — "
         "in German, in the register a German Lebenslauf and Anschreiben use. "
         "The master resume below is already German: keep its terminology, and "
         "keep established English technical terms (HiL, ECU-TEST, CAN, MQTT) "
