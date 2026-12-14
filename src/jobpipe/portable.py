@@ -148,5 +148,8 @@ def _readme(files: list[Path]) -> str:
         "  jobpipe doctor\n\n"
         "The extension token is deliberately not included — a new one is\n"
         "written on first run, and the extension needs re-pointing anyway.\n\n"
+        "config.yaml IS included exactly as it is, with any key saved in it\n"
+        "(Adzuna app_key, MCP token). Treat this file like a password. Keys set\n"
+        "as environment variables are not in here; set those again.\n\n"
         "Contents:\n" + listing + "\n"
     )

@@ -24,6 +24,27 @@ ALL_STATUSES = (
 
 _WHITESPACE = re.compile(r"\s+")
 _TAG = re.compile(r"<[^>]+>")
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_UNNAMED = ("unknown", "unbekannt")
+
+
+def clean_text(value):
+    """Drop what can be in a Python string and nowhere else.
+
+    JSON may escape half of a surrogate pair, when a service cuts a text
+    through the middle of an emoji. The result decodes fine and then fails in
+    SQLite, on a command line or in a file, long after the cause. NUL and the
+    other control characters fail in the last two as well.
+    """
+    if isinstance(value, str):
+        # UTF-16 joins the halves that do belong together and drops the rest.
+        whole = value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "ignore")
+        return _CONTROL.sub("", whole)
+    if isinstance(value, dict):
+        return {clean_text(k): clean_text(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clean_text(item) for item in value]
+    return value
 # Trailing noise companies append to titles. Two shapes, both common:
 #   a bracketed suffix of any content — "(Bengaluru, India)", "[L5]" — which
 #   is nearly always office or level; and a dash/comma suffix naming a
@@ -62,6 +83,21 @@ def normalize_company(company: str) -> str:
     name = re.sub(r"[.,]", "", name)
     name = re.sub(r"\b(inc|llc|ltd|limited|corp|corporation|gmbh|co)\b", "", name)
     return _WHITESPACE.sub(" ", name).strip()
+
+
+def stated_company(company: str | None) -> str:
+    """The employer's name, or "" when the posting never gave one.
+
+    Sources file a posting without one under "unknown" or "unbekannt",
+    sometimes with its address behind it, to keep such jobs apart. That label
+    is for the review queue: printed as a letter's recipient it would go out
+    to an employer.
+    """
+    name = (company or "").strip()
+    lower = name.lower()
+    if lower in _UNNAMED or any(lower.startswith(f"{word} (") for word in _UNNAMED):
+        return ""
+    return name
 
 
 @dataclass

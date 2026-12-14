@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .models import stated_company
+
 
 log = logging.getLogger(__name__)
 
@@ -556,8 +558,7 @@ LETTER_SHELL = """<!doctype html>
   @media print {{ body {{ padding: 0; }} @page {{ margin: 0.7in 0.8in; }} }}
 </style></head><body>
 <div class="sender"><b>{name}</b>{contact}</div>
-<div class="to">{company}</div>
-<div class="date">{date}</div>
+{recipient}<div class="date">{date}</div>
 <div class="subject">{subject}</div>
 {body}
 </body></html>
@@ -599,11 +600,13 @@ def render_cover_html(
     lines = [location.get("address", ""), place, basics.get("email"), basics.get("phone")]
     contact = "".join(f"<br>{_escape(b)}" for b in lines if b)
 
+    to = stated_company(company)
     return LETTER_SHELL.format(
         lang=language,
         name=_escape(resume.name),
         contact=contact,
-        company=_escape(company),
+        # No line at all beats a letter addressed to "unknown".
+        recipient=f'<div class="to">{_escape(to)}</div>\n' if to else "",
         date=_escape(letter_date(language, city, today)),
         subject=_escape(
             SUBJECT.get(language, SUBJECT["en"]).format(title=job_title)

@@ -24,7 +24,7 @@ class Cfg:
     model = "m"
     cli_model = "sonnet"
     cli_timeout = 300
-    agy_model = "gemini-3.8-flash-high"
+    agy_model = "auto"
     agy_timeout = 600
 
     def load_profile(self):

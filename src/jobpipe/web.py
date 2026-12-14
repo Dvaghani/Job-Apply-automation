@@ -13,18 +13,22 @@ judgement was never it.
 
 from __future__ import annotations
 
+import functools
+import ipaddress
 import json
 import os
 import subprocess
 import sys
+import threading
+from dataclasses import asdict
 
 from flask import (
-    Flask, jsonify, redirect, render_template, request, send_file, url_for
+    Flask, g, jsonify, redirect, render_template, request, send_file, url_for
 )
 
 from . import db, extapi, onboarding, settings as settings_mod, tasks
 from . import writing as writing_mod
-from .config import Config
+from .config import AUTO, BACKEND_ALIASES, Config
 from .models import (
     STATUS_APPLIED,
     STATUS_APPROVED,
@@ -74,30 +78,131 @@ def _config_summary(config: Config) -> dict:
     if adzuna.get("app_id"):
         queries = adzuna.get("queries") or []
         active.append(f"adzuna ({len(queries)} queries, {adzuna.get('country', '?')})")
+    if settings_mod.mcp_enabled(config.mcp):
+        targets = config.mcp.get("targets") or []
+        provider = settings_mod.mcp_provider(config.mcp)
+        active.append(f"mcp ({len(targets)} targets, {provider})")
     return {
         "path": config.path,
         "backend": config.backend,
-        "model": config.active_model,
+        "model": (
+            "automatic model" if config.active_model == AUTO else config.active_model
+        ),
         "min_score": config.min_score,
         "sources": active or ["none configured"],
     }
 
 
+# A tool list is written by whoever runs the MCP server. Enough to choose a
+# tool by; not enough to fill the page.
+MAX_MCP_TOOLS = 200
+MAX_TOOL_TEXT = 400
+
+MCP_MISSING = (
+    "MCP support is not installed. Run `pip install -e .` in the project "
+    "folder, then restart the dashboard."
+)
+
+
+def _tool_json(tool: dict) -> dict:
+    required = tool.get("required")
+    return {
+        "name": str(tool.get("name") or "")[:200],
+        "description": str(tool.get("description") or "").strip()[:MAX_TOOL_TEXT],
+        "required": [str(r)[:100] for r in required[:20]]
+        if isinstance(required, list) else [],
+    }
+
+
+def _provider_defaults() -> dict:
+    """What choosing an MCP provider fills in. Empty if MCP support is not
+    installed: the rest of the settings page has to work without it."""
+    try:
+        providers = settings_mod.mcp_providers()
+    except ImportError:
+        return {}
+    out = {}
+    for name, info in providers.items():
+        arguments = info.get("arguments") or ""
+        if not isinstance(arguments, str):
+            arguments = json.dumps(arguments, ensure_ascii=False)
+        out[name] = {
+            "label": info.get("label") or name,
+            "url": info.get("url") or "", "env": info.get("env") or "",
+            "tool": info.get("tool") or "", "arguments": arguments,
+            "docs": info.get("docs") or "",
+        }
+    return out
+
+
+def _is_local_host(header: str, given: str = "") -> bool:
+    """Whether a Host header names this dashboard.
+
+    DNS rebinding: a site points its own name at 127.0.0.1, and the browser
+    then treats the dashboard as that site's own server. Origin and Host
+    agree, so comparing the two proves nothing. The name itself does. An
+    address is always fine, because rebinding only works through a name.
+    """
+    host = header.strip().lower()
+    if host.startswith("["):
+        host = host[1:].partition("]")[0]
+    else:
+        host = host.partition(":")[0]
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    if given and host == given.strip().lower():
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _one_at_a_time(lock):
+    """Keep requests that write the same files from running into each other."""
+    def wrap(view):
+        @functools.wraps(view)
+        def locked(*args, **kwargs):
+            with lock:
+                return view(*args, **kwargs)
+        return locked
+    return wrap
+
+
 def create_app(
-    config: Config, runner: tasks.Runner | None = None, token: str | None = None
+    config: Config, runner: tasks.Runner | None = None, token: str | None = None,
+    host: str = "",
 ) -> Flask:
+    """`host` is the name the dashboard was told to listen on, if any."""
     app = Flask(__name__)
     app.runner = runner or tasks.Runner(config_path=config.path)
     app.ext_token = token or extapi.load_or_create_token()
+    # Requests run in parallel (see serve). These two guard what is shared:
+    # the files of one's profile, and the documents rendered for a job.
+    profile_files = threading.Lock()
+    documents = threading.Lock()
+
+    # Run schema setup and migration once at startup rather than per request:
+    # each request opens its own connection for thread safety, and running
+    # DDL on every request would take a write lock even on read-only pages.
+    if str(config.db_path) != ":memory:":
+        db.connect(config.db_path).close()
 
     def conn():
-        # SQLite connections are not shareable across threads; the Flask dev
-        # server is single-threaded here (threaded=False in serve()). Commands
-        # run in their own processes and open their own connections, so a long
-        # ingest never blocks this one — WAL lets them overlap.
-        if not hasattr(app, "_conn"):
-            app._conn = db.connect(config.db_path)
-        return app._conn
+        # One per request, which runs in one thread: SQLite connections cannot
+        # be shared between threads. Commands run in their own processes and
+        # open their own, so a long ingest never blocks this — WAL lets them
+        # overlap.
+        if "conn" not in g:
+            g.conn = db.connect(config.db_path, init=str(config.db_path) == ":memory:")
+        return g.conn
+
+    @app.teardown_appcontext
+    def _close_conn(_exc):
+        held = g.pop("conn", None)
+        if held is not None:
+            held.close()
 
     def rows(status: str):
         if status == STATUS_SCORED:
@@ -140,6 +245,16 @@ def create_app(
     # -- guard -----------------------------------------------------------
 
     @app.before_request
+    def _known_host_only():
+        """On every route, reads included: a rebound page can read answers."""
+        if _is_local_host(request.host, host):
+            return None
+        return jsonify(
+            error="This dashboard does not answer to that name. Open it by "
+            "its address, or start it with --host and the name you want to use."
+        ), 403
+
+    @app.before_request
     def _same_origin_only():
         """Keep other pages in the browser from driving this one.
 
@@ -160,6 +275,13 @@ def create_app(
         if not request.is_json:
             return jsonify(error="expected a JSON body"), 415
         return None
+
+    @app.errorhandler(settings_mod.SettingsError)
+    def _unreadable_config(exc):
+        if request.path.startswith("/api/"):
+            return jsonify(error=str(exc)), 500
+        return f"{exc}. Fix it in an editor, then reload this page.", 500, {
+            "Content-Type": "text/plain; charset=utf-8"}
 
     # -- pages -----------------------------------------------------------
 
@@ -223,13 +345,19 @@ def create_app(
 
     @app.route("/settings")
     def settings():
+        writing = writing_mod.load(getattr(config, "writing_path", "writing.json"))
         return render_template(
             "settings.html",
             page="settings",
-            groups=settings_mod.grouped(),
+            groups=dict(settings_mod.grouped()),
             values=settings_mod.read(config.path),
+            sources=settings_mod.SOURCES,
+            status=settings_mod.source_status(config.path),
+            backend_aliases=BACKEND_ALIASES,
+            mcp_providers=_provider_defaults(),
             config_path=str(extapi.Path(config.path).resolve()),
-            writing=writing_mod.load(getattr(config, "writing_path", "writing.json")),
+            writing=writing,
+            writing_values=asdict(writing),
             tones=writing_mod.TONES,
             backends=onboarding.detect_backends(config),
         )
@@ -354,21 +482,83 @@ def create_app(
     def api_settings():
         """Apply an edit to config.yaml.
 
-        The running server keeps its own Config, loaded at startup, so a
-        saved change does not take effect until it restarts. Say so rather
-        than let the next Ingest quietly use the old terms.
+        The commands run in processes of their own and read the file again,
+        but this server keeps the Config it loaded at startup, so what it
+        shows and does itself is out of date until it restarts. Say so.
         """
         body = request.get_json(silent=True) or {}
-        try:
-            changed = settings_mod.write(config.path, body.get("values") or {})
-        except settings_mod.SettingsError as exc:
-            return jsonify(error=str(exc)), 400
+        with settings_mod._saving:
+            try:
+                changed = settings_mod.write(config.path, body.get("values") or {})
+            except settings_mod.SettingsError as exc:
+                return jsonify(error=str(exc), field=exc.key), 400
+            values = settings_mod.read(config.path)
+            status = settings_mod.source_status(config.path)
         return jsonify(
             ok=True,
             changed=changed,
             restart_required=bool(changed),
-            values=settings_mod.read(config.path),
+            values=values,
+            status=status,
         )
+
+    @app.get("/api/models")
+    def api_models():
+        """What the provider offers right now, for one backend.
+
+        Asked for by the page after it has rendered: a slow CLI or an
+        unreachable API must delay one dropdown, not the whole page.
+        """
+        # A GET, so the JSON-body guard does not cover it, and it can start
+        # a CLI. Another site could not read the answer but could keep
+        # asking; browsers label such a request, so refuse it by the label.
+        if request.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
+            return jsonify(error="cross-origin request refused"), 403
+        backend = request.args.get("backend", "")
+        if backend not in {s.backend for s in settings_mod.SETTINGS if s.backend}:
+            return jsonify(error="no such backend"), 400
+        from . import model_catalog
+
+        return jsonify(model_catalog.list_models(
+            backend, refresh=request.args.get("refresh") == "1"))
+
+    @app.post("/api/mcp/test")
+    def api_mcp_test():
+        """Connect to the MCP server as filled in, and list its tools.
+
+        Works on unsaved values, so a setup can be checked before it is
+        saved. Nothing is called: a call costs credits.
+        """
+        body = request.get_json(silent=True) or {}
+        try:
+            block, note = settings_mod.mcp_test_block(config.path, body)
+        except ImportError:
+            return jsonify(error=MCP_MISSING), 501
+        except settings_mod.SettingsError as exc:
+            return jsonify(error=str(exc)), 400
+
+        from .sources.base import SourceError
+
+        def safe(text: str) -> str:
+            # The adapter already keeps the token out of its messages. A
+            # server can echo it back in an error, and this is the last stop
+            # before the browser.
+            return settings_mod.without_secrets(text, block)[:500]
+
+        try:
+            from .sources import mcp
+
+            tools = mcp.test_connection(block)["tools"]
+        except SourceError as exc:
+            return jsonify(error=safe(settings_mod.plain(exc)), note=note), 502
+        except ImportError:
+            return jsonify(error=MCP_MISSING), 501
+        tools = [_tool_json(t) for t in tools[:MAX_MCP_TOOLS]]
+        for tool in tools:
+            tool["name"] = safe(tool["name"])
+            tool["description"] = safe(tool["description"])
+            tool["required"] = [safe(r) for r in tool["required"]]
+        return jsonify(ok=True, tools=tools, note=note)
 
     @app.post("/api/probe")
     def api_probe():
@@ -477,6 +667,7 @@ def create_app(
         return jsonify(ok=True, backend=chosen, resume=resume)
 
     @app.post("/api/onboarding/save")
+    @_one_at_a_time(profile_files)
     def api_onboarding_save():
         body = request.get_json(silent=True) or {}
         try:
@@ -488,17 +679,17 @@ def create_app(
 
     @app.get("/api/writing")
     def api_writing_get():
-        from dataclasses import asdict
         return jsonify(writing=asdict(writing_mod.load(
             getattr(config, "writing_path", "writing.json"))),
             tones=writing_mod.TONES)
 
     @app.post("/api/writing")
+    @_one_at_a_time(profile_files)
     def api_writing_save():
-        from dataclasses import asdict
         body = request.get_json(silent=True) or {}
         settings = writing_mod.WritingSettings(
             tone=str(body.get("tone") or "natural"),
+            custom_tone=str(body.get("custom_tone") or ""),
             system_prompt=str(body.get("system_prompt") or ""),
             system_prompt_scope=str(body.get("system_prompt_scope") or "both"),
             stories=str(body.get("stories") or ""),
@@ -519,6 +710,7 @@ def create_app(
         return folder, sfx
 
     @app.post("/api/cover/<fingerprint>/save")
+    @_one_at_a_time(documents)
     def api_cover_save(fingerprint):
         from .resume import load as load_resume
         from .tailor import write_cover_letter
@@ -567,9 +759,14 @@ def create_app(
         return jsonify(ok=True, backend=chosen, text=text)
 
     extapi.register(app, config, app.ext_token, conn)
+    # Planning a form renders the resume's PDF if there is none yet.
+    app.view_functions["ext_plan"] = _one_at_a_time(documents)(
+        app.view_functions["ext_plan"])
     return app
 
 
 def serve(config: Config, host: str = "127.0.0.1", port: int = 5000) -> None:
     # Bind to localhost only. See the module docstring.
-    create_app(config).run(host=host, port=port, threaded=False)
+    # Threaded, because some requests wait on something slow (a provider's model
+    # list, an MCP server) and the rest of the page must not wait with them.
+    create_app(config, host=host).run(host=host, port=port, threaded=True)

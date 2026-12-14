@@ -85,14 +85,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} {decl}")
 
 
-def connect(db_path: str | Path) -> sqlite3.Connection:
+def connect(db_path: str | Path, *, init: bool = True) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.executescript(TABLE_DDL)
-    _migrate(conn)
-    conn.executescript(INDEX_DDL)
-    conn.commit()
+    if init:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(TABLE_DDL)
+        _migrate(conn)
+        conn.executescript(INDEX_DDL)
+        conn.commit()
     return conn
 
 

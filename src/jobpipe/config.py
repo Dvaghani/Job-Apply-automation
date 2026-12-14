@@ -11,26 +11,67 @@ import yaml
 DEFAULT_CONFIG_PATH = Path("config.yaml")
 DEFAULT_PROFILE_PATH = Path("profile.md")
 
-# Opus is the default because scoring quality is the whole point of this
-# stage — a bad score wastes a real application slot. Override `model` in
-# config.yaml with claude-sonnet-5 or claude-haiku-4-5 to cut cost.
-DEFAULT_MODEL = "claude-opus-5"
+# "Whatever is newest", worked out when a run starts (see model_catalog).
+# No versioned id is a default anywhere: those are retired on the provider's
+# schedule, and a default nobody chose then breaks every run.
+AUTO = "auto"
+
+# On the API "auto" is the newest Opus, because scoring quality is the whole
+# point of this stage: a bad score wastes a real application slot. Set
+# `model` in config.yaml to a Sonnet or Haiku id to cut cost.
+DEFAULT_MODEL = AUTO
 
 # Backend default. "claude-cli" runs on a Claude Pro/Max subscription via the
 # Claude Code CLI; "antigravity" runs Gemini on a Google account via the
 # Antigravity CLI; "api" needs ANTHROPIC_API_KEY and separate API credits.
 DEFAULT_BACKEND = "api"
 BACKENDS = ("claude-cli", "antigravity", "api", "gemini")
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
-# The CLI takes aliases (opus/sonnet/haiku) rather than full model ids.
+# "auto" here is the newest stable Flash.
+DEFAULT_GEMINI_MODEL = AUTO
+# An alias (opus/sonnet/haiku), which the CLI maps to the newest of that name.
 DEFAULT_CLI_MODEL = "sonnet"
-# `agy models` lists the ids. Reasoning effort is part of the id rather than
-# a separate flag, so -high is a model choice, not a setting beside it.
-DEFAULT_AGY_MODEL = "gemini-3.8-flash-high"
+# "auto" leaves the choice to the CLI. `agy models` lists the ids. Reasoning
+# effort is part of the id rather than a separate flag, so -high is a model
+# choice, not a setting beside it.
+DEFAULT_AGY_MODEL = AUTO
+
+# Other spellings of a backend that config.yaml has always accepted.
+BACKEND_ALIASES = {
+    "claude-code": "claude-cli",
+    "cli": "claude-cli",
+    "antigravity-cli": "antigravity",
+    "agy": "antigravity",
+    "gemini-api": "gemini",
+    "google": "gemini",
+}
+
+
+def canonical_backend(backend: str | None) -> str:
+    """One of BACKENDS for any accepted spelling; an unknown name as it is."""
+    name = (backend or DEFAULT_BACKEND).strip().lower()
+    return BACKEND_ALIASES.get(name, name)
 
 
 class ConfigError(RuntimeError):
     pass
+
+
+def is_on(value) -> bool:
+    """Whether a switch in the file is on. Words are checked because YAML
+    loaders disagree on which of them are booleans. Left empty is off."""
+    if isinstance(value, str):
+        return value.strip().lower() not in {"", "false", "no", "n", "off", "0"}
+    return bool(value)
+
+
+def source_on(sources: dict | None, name: str) -> bool:
+    """Whether `sources: enabled: <name>` leaves this source on.
+
+    The switches have a mapping of their own because half the sources are
+    plain lists, with no room for one. A source it does not mention is on.
+    """
+    switches = (sources or {}).get("enabled")
+    return is_on(switches.get(name, True)) if isinstance(switches, dict) else True
 
 
 @dataclass
@@ -87,51 +128,66 @@ class Config:
 
     @property
     def active_model(self) -> str:
-        """The model the current backend will actually use.
+        """The model setting that applies to the current backend.
 
         Each backend names its model in its own field, so `model` alone is
-        the API's and says nothing about a run on either CLI.
+        the API's and says nothing about a run on either CLI. This is the
+        setting, so it can be "auto": the dashboard shows it on every page
+        load, and finding the concrete id may take a network call.
         """
-        backend = (self.backend or "api").lower()
-        if backend in {"claude-cli", "claude-code", "cli"}:
+        backend = canonical_backend(self.backend)
+        if backend == "claude-cli":
             return self.cli_model
-        if backend in {"antigravity", "antigravity-cli", "agy"}:
+        if backend == "antigravity":
             return self.agy_model
-        if backend in {"gemini", "gemini-api", "google"}:
+        if backend == "gemini":
             return self.gemini_model
         return self.model
 
+    def _source(self, name: str):
+        """What a source is set up with, or None while it is switched off.
+
+        Everything that fetches or reports asks through the properties below,
+        so this one check is all that switching a source off takes.
+        """
+        return self.sources.get(name) if source_on(self.sources, name) else None
+
     @property
     def greenhouse_boards(self) -> list[str]:
-        return list(self.sources.get("greenhouse", []) or [])
+        return list(self._source("greenhouse") or [])
 
     @property
     def lever_sites(self) -> list[str]:
-        return list(self.sources.get("lever", []) or [])
+        return list(self._source("lever") or [])
 
     @property
     def ashby_orgs(self) -> list[str]:
-        return list(self.sources.get("ashby", []) or [])
+        return list(self._source("ashby") or [])
 
     @property
     def smartrecruiters_companies(self) -> list[str]:
-        return list(self.sources.get("smartrecruiters", []) or [])
+        return list(self._source("smartrecruiters") or [])
 
     @property
     def adzuna(self) -> dict:
-        return dict(self.sources.get("adzuna", {}) or {})
+        return dict(self._source("adzuna") or {})
 
     @property
     def arbeitsagentur(self) -> dict:
-        return dict(self.sources.get("arbeitsagentur", {}) or {})
+        return dict(self._source("arbeitsagentur") or {})
 
     @property
     def arbeitnow(self) -> dict:
-        return dict(self.sources.get("arbeitnow", {}) or {})
+        return dict(self._source("arbeitnow") or {})
 
     @property
     def germantechjobs(self) -> dict:
-        return dict(self.sources.get("germantechjobs", {}) or {})
+        return dict(self._source("germantechjobs") or {})
+
+    @property
+    def mcp(self) -> dict:
+        """A scraping service reached over MCP (Apify, or your own)."""
+        return dict(self.sources.get("mcp", {}) or {})
 
     def resume_for(self, language: str = "en") -> str:
         """The master resume to tailor from, for one output language.
@@ -247,8 +303,10 @@ DEFAULT_CONFIG_TEXT = """# Created automatically on first run. Edit freely, or u
 # backend: claude-cli (Claude Code CLI) | antigravity (Gemini via agy)
 #          api (ANTHROPIC_API_KEY) | gemini (GEMINI_API_KEY)
 backend: claude-cli
+# Models: "auto" is the newest suitable one. cli_model takes an alias
+# (opus | sonnet | haiku), which always follows the newest version.
 cli_model: sonnet
-agy_model: gemini-3.8-flash-high
+agy_model: auto
 language: en
 min_score: 60
 db_path: jobs.db

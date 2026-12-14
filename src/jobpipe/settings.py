@@ -12,29 +12,50 @@ a key is never read out, and no backend is configured from here.
 
 Credentials are never read out to the browser. A page that renders an API
 key into its own HTML has published it to anything that can see the page.
+The one credential that can be *entered* here, the MCP server's token, is
+write-only for that reason: `read` reports whether one is saved and never
+what it is. It is also tied to the server it was entered for — pointing the
+source at another address does not carry the token along.
 
 `config.yaml` is hand-maintained and its comments are half its
 documentation ("Adzuna requires every word in a query to match, so keep them
 short"). Rewriting it with a plain YAML dump would throw all of that away, so
 edits round-trip through ruamel and the previous version is kept alongside.
+
+Only edits, though. The pipeline loads the file with PyYAML, which follows
+YAML 1.1: there `no` is false and `12:30` is 750, where ruamel sees two
+strings. So what the page *shows* is read with PyYAML too, or it would
+report something other than what runs, and what it *writes* is quoted
+wherever PyYAML would take it for anything but the text that was typed.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
-from dataclasses import dataclass, field
+import tempfile
+import threading
+from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from ruamel.yaml import YAML, YAMLError
+import yaml
+from ruamel.yaml import YAML
+from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from .config import (
     DEFAULT_AGY_MODEL,
     DEFAULT_BACKEND,
     DEFAULT_CLI_MODEL,
-    ConfigError,
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_MODEL,
     load_config,
+    source_on,
 )
+
+MCP_GROUP = "MCP scraper"
 
 
 @dataclass(frozen=True)
@@ -43,7 +64,12 @@ class Setting:
 
     path: tuple[str, ...]
     label: str
-    kind: str          # "list" | "text" | "int" | "bool" | "choice"
+    # "list" | "text" | "int" | "bool" | "choice"
+    # "model"   a model id: picked from the provider's live list, or typed
+    # "secret"  write-only: read as "is one saved?", never as its value
+    # "url"     an address, refused if it carries a key in its query
+    # "json"    a JSON object kept as text
+    kind: str
     group: str
     help: str = ""
     minimum: int | None = None
@@ -54,6 +80,8 @@ class Setting:
     # Shown when the key is absent from the file. The point is that the page
     # reports what the pipeline would actually use, not an empty box.
     default: str = ""
+    # For "model": the backend whose models this names.
+    backend: str = ""
 
     @property
     def key(self) -> str:
@@ -75,26 +103,31 @@ SETTINGS: list[Setting] = [
         ),
         default=DEFAULT_BACKEND,
     ),
+    # One model field per backend. Their options come from the provider when
+    # the page asks (see model_catalog): a list written down here would be
+    # out of date by the next release.
     Setting(
-        ("cli_model",), "Claude CLI model", "text", "Model",
-        "An alias — opus, sonnet or haiku. Only used by the Claude Code CLI "
-        "backend.", placeholder="sonnet", default=DEFAULT_CLI_MODEL,
+        ("cli_model",), "Claude CLI model", "model", "Model",
+        "Which model the Claude Code CLI is asked for. Automatic lets the CLI "
+        "use its own default.",
+        default=DEFAULT_CLI_MODEL, backend="claude-cli",
     ),
     Setting(
-        ("agy_model",), "Antigravity model", "choice", "Model",
+        ("agy_model",), "Antigravity model", "model", "Model",
         "Reasoning effort is part of the model id here rather than a separate "
-        "setting. Run `agy models` for the current list. Only used by the "
-        "Antigravity backend.",
-        choices=(
-            ("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
-            ("gemini-3.8-flash-medium", "Gemini 3.8 Flash (Medium)"),
-            ("gemini-3.8-flash-low", "Gemini 3.8 Flash (Low)"),
-            ("gemini-3.1-pro-high", "Gemini 3.1 Pro (High)"),
-            ("gemini-3.1-pro-low", "Gemini 3.1 Pro (Low)"),
-            ("claude-sonnet-4-6", "Claude Sonnet 4.6 (Thinking)"),
-            ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"),
-        ),
-        default=DEFAULT_AGY_MODEL,
+        "setting. Automatic lets the CLI use its own default.",
+        default=DEFAULT_AGY_MODEL, backend="antigravity",
+    ),
+    Setting(
+        ("model",), "Anthropic API model", "model", "Model",
+        "Automatic uses the newest Opus your key can reach. Scoring quality "
+        "is the point of that stage; pick a smaller model to cut cost.",
+        default=DEFAULT_MODEL, backend="api",
+    ),
+    Setting(
+        ("gemini_model",), "Gemini API model", "model", "Model",
+        "Automatic uses the newest stable Flash model your key can reach.",
+        default=DEFAULT_GEMINI_MODEL, backend="gemini",
     ),
 
     Setting(
@@ -111,7 +144,25 @@ SETTINGS: list[Setting] = [
         ("min_score",), "Minimum score", "int", "Review",
         "Jobs below this are scored but kept out of the review queue. "
         "They are not rejected — they wait in the Below tab.",
-        minimum=0, maximum=100,
+        minimum=0, maximum=100, default="60",
+    ),
+
+    # -- a switch per source ---------------------------------------------
+    # Apart from the sources themselves, so that switching one off and on
+    # again loses nothing. The MCP source keeps its own `enabled`.
+    *(
+        Setting(("sources", "enabled", slug), "Use this source", "bool", group,
+                default="true")
+        for group, slug in (
+            ("Bundesagentur für Arbeit", "arbeitsagentur"),
+            ("Adzuna", "adzuna"),
+            ("Arbeitnow", "arbeitnow"),
+            ("GermanTechJobs", "germantechjobs"),
+            ("Greenhouse", "greenhouse"),
+            ("Lever", "lever"),
+            ("Ashby", "ashby"),
+            ("SmartRecruiters", "smartrecruiters"),
+        )
     ),
 
     # -- the primary search --------------------------------------------
@@ -127,7 +178,8 @@ SETTINGS: list[Setting] = [
     ),
     Setting(
         ("sources", "arbeitsagentur", "umkreis"), "Radius (km)", "int",
-        "Bundesagentur für Arbeit", minimum=0, maximum=200,
+        "Bundesagentur für Arbeit", "Empty leaves it to the register.",
+        minimum=0, maximum=200, placeholder="Not set",
     ),
     Setting(
         ("sources", "arbeitsagentur", "max_days_old"), "Posted within (days)", "int",
@@ -138,6 +190,7 @@ SETTINGS: list[Setting] = [
         "Exclude staffing agencies", "bool", "Bundesagentur für Arbeit",
         "Drops Zeitarbeit and private recruiters at the source — the same "
         "role relisted by six agencies, none of whom are hiring.",
+        default="true",
     ),
 
     # -- the backstop ---------------------------------------------------
@@ -149,7 +202,8 @@ SETTINGS: list[Setting] = [
     Setting(("sources", "adzuna", "where"), "Near", "text", "Adzuna"),
     Setting(
         ("sources", "adzuna", "distance"), "Radius (km)", "int", "Adzuna",
-        minimum=0, maximum=200,
+        "Empty uses Adzuna's own radius, which is small.",
+        minimum=0, maximum=200, placeholder="Not set",
     ),
 
     # -- boards fetched whole, then filtered ----------------------------
@@ -171,12 +225,53 @@ SETTINGS: list[Setting] = [
     ),
 
     # -- per-company ATS feeds -------------------------------------------
-    Setting(("sources", "greenhouse"), "Greenhouse board tokens", "list", "Watchlist"),
-    Setting(("sources", "lever"), "Lever slugs", "list", "Watchlist"),
-    Setting(("sources", "ashby"), "Ashby slugs", "list", "Watchlist"),
+    Setting(("sources", "greenhouse"), "Board tokens", "list", "Greenhouse",
+            placeholder="stripe"),
+    Setting(("sources", "lever"), "Company slugs", "list", "Lever"),
+    Setting(("sources", "ashby"), "Company slugs", "list", "Ashby",
+            placeholder="linear"),
+    Setting(("sources", "smartrecruiters"), "Company slugs", "list",
+            "SmartRecruiters", placeholder="ContinentalAG"),
+
+    # -- a scraping service, reached over MCP ------------------------------
     Setting(
-        ("sources", "smartrecruiters"), "SmartRecruiters slugs", "list", "Watchlist",
-        "Best European coverage of the free ATS feeds.",
+        ("sources", "mcp", "enabled"), "Use this source", "bool", MCP_GROUP,
+        "Off keeps everything below but leaves it out of Ingest. Each target "
+        "is a paid call on most services.",
+    ),
+    Setting(
+        ("sources", "mcp", "provider"), "Provider", "choice", MCP_GROUP,
+        choices=(
+            ("apify", "Apify"),
+            ("custom", "Your own MCP server"),
+        ),
+        default="apify",
+    ),
+    Setting(
+        ("sources", "mcp", "url"), "Server address", "url", MCP_GROUP,
+        "Leave empty for the provider's own address. https only, except for "
+        "a server on this computer.",
+    ),
+    Setting(
+        ("sources", "mcp", "token"), "Access token", "secret", MCP_GROUP,
+        "Saved to config.yaml and never shown again. It is only ever sent to "
+        "the address it was saved with.",
+    ),
+    Setting(
+        ("sources", "mcp", "tool"), "Tool", "text", MCP_GROUP,
+        "Which of the server's tools to call. Test connection lists them.",
+    ),
+    Setting(
+        ("sources", "mcp", "arguments"), "Tool arguments", "json", MCP_GROUP,
+        "The scraper's own input, as JSON. Every job it returns is kept, so "
+        "set how many you want here (for example max_results). {target} is "
+        "replaced by each target in turn.",
+    ),
+    Setting(
+        ("sources", "mcp", "targets"), "Targets", "list", MCP_GROUP,
+        "One paid call each: a search word, or the address of a results "
+        "page. Leave empty if the arguments do not use {target}.",
+        placeholder="Computer Vision",
     ),
 
     # -- hard filters, applied before any model call ---------------------
@@ -207,20 +302,77 @@ SETTINGS: list[Setting] = [
 
 BY_KEY = {s.key: s for s in SETTINGS}
 
-GROUP_ORDER = [
-    "Model", "Review", "Bundesagentur für Arbeit", "Adzuna", "Arbeitnow",
-    "GermanTechJobs", "Watchlist", "Filters",
+
+@dataclass(frozen=True)
+class Source:
+    """One place jobs come from, as the page introduces it."""
+
+    group: str         # matches Setting.group
+    slug: str          # the card's anchor
+    description: str
+    # Sources with a single short list sit two to a row.
+    wide: bool = True
+
+    @property
+    def switch(self) -> str:
+        """The setting that turns this source on and off."""
+        return "sources.mcp.enabled" if self.slug == "mcp" else f"sources.enabled.{self.slug}"
+
+
+SOURCES: list[Source] = [
+    Source("Bundesagentur für Arbeit", "arbeitsagentur",
+           "Germany's federal job register. Free, no key, and it links to "
+           "the employer."),
+    Source("Adzuna", "adzuna",
+           "Broad aggregator covering many countries. Its API keys stay in "
+           "config.yaml or the environment."),
+    Source("Arbeitnow", "arbeitnow",
+           "Open German job board with full descriptions. No key."),
+    Source("GermanTechJobs", "germantechjobs",
+           "Small German board, all IT, usually states a salary. No key."),
+    Source("Greenhouse", "greenhouse",
+           "Companies you watch: the name after boards.greenhouse.io/",
+           wide=False),
+    Source("Lever", "lever",
+           "Companies you watch: the name after jobs.lever.co/", wide=False),
+    Source("Ashby", "ashby",
+           "Companies you watch: the name after jobs.ashbyhq.com/",
+           wide=False),
+    Source("SmartRecruiters", "smartrecruiters",
+           "Companies you watch: the name after careers.smartrecruiters.com/. "
+           "Best European coverage of the four.", wide=False),
+    Source(MCP_GROUP, "mcp",
+           "Any other site, through a scraping service you have an account "
+           "with (Apify) or your own MCP server."),
 ]
+
+GROUP_ORDER = ["Model", "Review", *(s.group for s in SOURCES), "Filters"]
 
 
 class SettingsError(RuntimeError):
     """The edit was refused. The file on disk is unchanged."""
 
+    # The setting it is about, when it is about one.
+    key: str = ""
 
-def _yaml() -> YAML:
+
+# A key with nothing after it, then (past blanks and comments) its first item.
+_FIRST_ITEM = re.compile(
+    r"^( *)[^\s#-][^\n]*:[ ]*(?:#[^\n]*)?\n(?:[ ]*(?:#[^\n]*)?\n)*( *)- ", re.M
+)
+
+
+def _yaml(text: str = "") -> YAML:
     y = YAML()
     y.preserve_quotes = True
     y.width = 4096  # do not re-wrap long lines that were fine as they were
+    # ruamel puts list items level with their key unless told otherwise, so
+    # changing one number would re-indent every list in the file. Follow
+    # whichever way this file is written.
+    found = _FIRST_ITEM.search(text)
+    offset = len(found[2]) - len(found[1]) if found else 2
+    if offset > 0:
+        y.indent(mapping=2, sequence=offset + 2, offset=offset)
     return y
 
 
@@ -233,28 +385,227 @@ def _dig(data, path: tuple[str, ...]):
     return node
 
 
+# Query parameters that carry a credential, by the names services give them.
+_SECRET_PARAM = re.compile(
+    r"token|secret|passw|auth|signature|api[-_]?key|access[-_]?key|^key$", re.I
+)
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def mask_url(url: str) -> str:
+    """The address with any credential in it replaced by ***.
+
+    Some services document `?token=...` addresses, so one may well be in a
+    hand-written file. The page still has to show the address.
+    """
+    base, mark, query = url.partition("?")
+    base = re.sub(r"(?<=//)[^/@]*@", "***@", base)
+    if not mark:
+        return base
+    parts = []
+    for part in query.split("&"):
+        name, eq, _ = part.partition("=")
+        parts.append(f"{name}=***" if eq and _SECRET_PARAM.search(name) else part)
+    return base + mark + "&".join(parts)
+
+
+def origin(url: str) -> str:
+    """scheme://host:port, normalized so two spellings compare equal, or ""."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port or {"https": 443, "http": 80}.get(parts.scheme)
+    except ValueError:
+        return ""
+    if not parts.scheme or not parts.hostname:
+        return ""
+    return f"{parts.scheme}://{parts.hostname.lower()}:{port}"
+
+
+def mcp_providers() -> dict:
+    """What each MCP provider defaults to. Imported late: only the MCP card
+    needs it, and the rest of the page must work without it."""
+    from .sources import mcp
+
+    return mcp.PROVIDERS
+
+
+def mcp_provider(block: dict) -> str:
+    """The provider a saved block names. Naming none means "custom" to the
+    pipeline; the page's own starting choice only applies to a new block."""
+    return str(block.get("provider") or "custom").strip().lower()
+
+
+def mcp_origin(block: dict) -> str:
+    """Where an `mcp:` block connects to, its provider's default included."""
+    url = str(block.get("url") or "").strip()
+    if not url:
+        url = str((mcp_providers().get(mcp_provider(block)) or {}).get("url") or "")
+    return origin(url)
+
+
+def _load(path: Path) -> dict:
+    """The file as the pipeline sees it (see the module docstring)."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        # Where, but not what: the line may be the token's.
+        mark = getattr(exc, "problem_mark", None)
+        where = f" (line {mark.line + 1})" if mark else ""
+        raise SettingsError(f"{path.name} is not valid YAML{where}") from None
+    return data if isinstance(data, dict) else {}
+
+
+def _quoted(text: str) -> str:
+    """`text`, marked for quoting if the pipeline would read it as anything
+    else: a country code of `no` is a filter that rejects everything."""
+    try:
+        same = yaml.safe_load(text) == text
+    except yaml.YAMLError:
+        same = False
+    return text if same else DoubleQuotedScalarString(text)
+
+
+def saved_mcp(config_path: str | Path) -> dict:
+    """The `mcp:` block as saved, token included. For the server only: this
+    must never be put in a response."""
+    path = Path(config_path)
+    block = _dig(_load(path), ("sources", "mcp")) if path.exists() else None
+    return dict(block) if isinstance(block, dict) else {}
+
+
+def _as_list(value) -> list[str]:
+    if isinstance(value, str):
+        value = value.splitlines()
+    if not isinstance(value, list):
+        return []
+    return [t for t in (str(v).strip() for v in value if v is not None) if t]
+
+
+SWITCHED_OFF = "Switched off"
+
+
+def source_status(config_path: str | Path) -> dict[str, dict]:
+    """Whether each source would fetch anything, and why not if it wouldn't.
+
+    Mirrors what ingest acts on, not merely which keys exist: terms without
+    credentials fetch nothing, and a page calling that "configured" would be
+    hiding the one thing worth knowing.
+    """
+    data = _load(Path(config_path))
+
+    def block(name: str) -> dict:
+        found = _dig(data, ("sources", name))
+        return found if isinstance(found, dict) else {}
+
+    def count(items: list, noun: str) -> str:
+        return f"{len(items)} {noun}{'' if len(items) == 1 else 's'}"
+
+    out: dict[str, dict] = {}
+
+    def report(slug: str, configured: bool, note: str, found: int) -> None:
+        if not source_on(_dig(data, ("sources",)), slug):
+            configured, note = False, SWITCHED_OFF
+        out[slug] = {"configured": configured, "note": note,
+                     "count": found if configured else 0}
+
+    terms = _as_list(block("arbeitsagentur").get("queries"))
+    report("arbeitsagentur", bool(terms),
+           count(terms, "search term") if terms else "Add a search term to use it",
+           len(terms))
+
+    az = block("adzuna")
+    terms = _as_list(az.get("queries"))
+    keys = all(az.get(k) or os.environ.get(f"ADZUNA_{k.upper()}")
+               for k in ("app_id", "app_key"))
+    if terms and keys:
+        report("adzuna", True, count(terms, "search term"), len(terms))
+    elif terms:
+        report("adzuna", False, "Search terms are set, but its API keys are missing", 0)
+    else:
+        report("adzuna", False, "Add a search term to use it" if keys
+               else "Needs a free API key and a search term", 0)
+
+    # Both boards are fetched as soon as their block exists, filtered or not.
+    for slug in ("arbeitnow", "germantechjobs"):
+        present = block(slug)
+        words = _as_list(present.get("keywords"))
+        report(slug, bool(present),
+               (count(words, "keyword") if words else "Everything on the board")
+               if present else "Add a keyword to use it", len(words))
+
+    for slug in ("greenhouse", "lever", "ashby", "smartrecruiters"):
+        names = _as_list(_dig(data, ("sources", slug)))
+        report(slug, bool(names),
+               (f"{len(names)} compan{'y' if len(names) == 1 else 'ies'}")
+               if names else "Add a company to use it", len(names))
+
+    mcp = block("mcp")
+    configured, note = _mcp_status(mcp)
+    out["mcp"] = {"configured": configured, "note": note,
+                  "count": (len(_as_list(mcp.get("targets"))) or 1) if configured else 0}
+    return out
+
+
+def plain(message) -> str:
+    """An adapter's message without the backticks it puts round config keys."""
+    return re.sub(r"`(\w+):?`", r"\1", str(message))
+
+
+def _mcp_status(block: dict) -> tuple[bool, str]:
+    if not block:
+        return False, "Needs an account with a scraping service"
+    if not mcp_enabled(block):
+        return False, SWITCHED_OFF
+    from .sources.base import SourceError
+
+    try:
+        from .sources import mcp
+
+        # The same check ingest and doctor make, so the three cannot disagree.
+        mcp.check_config(block)
+    except ImportError:
+        return False, "MCP support is not installed"
+    except SourceError as exc:
+        return False, f"Switched on, but {plain(exc)}"
+    targets = _as_list(block.get("targets"))
+    return True, f"{len(targets) or 1} target{'s' if len(targets) > 1 else ''}"
+
+
 def read(config_path: str | Path) -> dict:
     """Current values for everything editable, keyed by dotted path."""
     path = Path(config_path)
     if not path.exists():
         raise SettingsError(f"No config at {path}")
-    with path.open(encoding="utf-8") as handle:
-        data = _yaml().load(handle) or {}
+    data = _load(path)
 
     out = {}
     for setting in SETTINGS:
         value = _dig(data, setting.path)
         if setting.kind == "list":
-            out[setting.key] = [str(v) for v in (value or [])]
+            # Trimmed as the page trims it, so sending a list back unedited
+            # does not count as an edit.
+            out[setting.key] = _as_list(value)
         elif setting.kind == "bool":
-            out[setting.key] = bool(value)
+            if setting.key == "sources.mcp.enabled":
+                out[setting.key] = mcp_enabled(_dig(data, setting.path[:-1]))
+                continue
+            if setting.path[:2] == ("sources", "enabled"):
+                out[setting.key] = source_on(_dig(data, ("sources",)), setting.path[-1])
+                continue
+            # Absent is the default; written but empty is off, as ingest's
+            # bool(block.get(key, default)) has it.
+            parent = _dig(data, setting.path[:-1])
+            present = isinstance(parent, dict) and setting.path[-1] in parent
+            out[setting.key] = bool(value) if present else setting.default == "true"
+        elif setting.kind == "secret":
+            out[setting.key] = bool(str(value or "").strip())
         elif setting.kind == "int":
-            if isinstance(value, int):
-                out[setting.key] = value
-            else:
-                # Same reason as a choice: an absent key shows the default in
-                # force, not a blank. A setting with no default is genuinely
-                # unset, and shows as such.
+            # Same reason as a choice: an absent key shows the default in
+            # force, not a blank. A setting with no default is genuinely
+            # unset, and shows as such.
+            try:
+                out[setting.key] = int(value)
+            except (TypeError, ValueError):
                 out[setting.key] = int(setting.default) if setting.default else None
         elif setting.kind == "choice":
             # An absent key shows the default the pipeline would fall back to,
@@ -263,9 +614,22 @@ def read(config_path: str | Path) -> dict:
             # snapped to the first option — the file is hand-editable and may
             # be ahead of this list.
             out[setting.key] = str(value) if value is not None else setting.default
+            if setting.key == "sources.mcp.provider" and (
+                block := _dig(data, setting.path[:-1])
+            ):
+                out[setting.key] = mcp_provider(block)
+        elif setting.kind == "model":
+            # Blank means the same as absent to the pipeline.
+            out[setting.key] = str(value or "").strip() or setting.default
+        elif setting.kind == "url":
+            out[setting.key] = mask_url(str(value or "").strip())
+        elif setting.kind == "json" and isinstance(value, dict):
+            # Written by hand as a YAML mapping, which is the nicer way to
+            # write it there. The page edits it as text.
+            out[setting.key] = json.dumps(value, ensure_ascii=False, default=str)
         else:
             out[setting.key] = (
-                str(value) if value is not None else setting.default
+                str(value).strip() if value is not None else setting.default
             )
     return out
 
@@ -295,6 +659,12 @@ def _clean(setting: Setting, raw):
     if setting.kind == "int":
         if raw in (None, ""):
             return None
+        if isinstance(raw, (bool, float)):
+            raise SettingsError(f"{setting.label} must be a whole number")
+        if isinstance(raw, str):
+            raw = raw.strip()
+            if not re.fullmatch(r"[+-]?\d+", raw):
+                raise SettingsError(f"{setting.label} must be a whole number")
         try:
             number = int(raw)
         except (TypeError, ValueError):
@@ -305,11 +675,88 @@ def _clean(setting: Setting, raw):
             raise SettingsError(f"{setting.label} must be at most {setting.maximum}")
         return number
 
-    return str(raw or "").strip()
+    value = str(raw or "").strip()
+
+    if setting.kind == "model":
+        # The id ends up on a command line for the CLI backends, where a
+        # leading dash would be read as a flag.
+        if not value:
+            raise SettingsError(f"{setting.label} needs a model id")
+        if re.search(r"\s", value) or not value.isprintable():
+            raise SettingsError(f"{setting.label}: a model id has no spaces in it")
+        if value.startswith("-"):
+            raise SettingsError(f"{setting.label}: a model id cannot start with '-'")
+        if len(value) > 200:
+            raise SettingsError(f"{setting.label}: that is too long to be a model id")
+
+    if setting.kind == "url" and value:
+        _check_url(setting, value)
+
+    if setting.kind == "json" and value:
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, dict):
+            raise SettingsError(
+                f'{setting.label} must be a JSON object, like {{"url": "{{target}}"}}'
+            )
+
+    return value
+
+
+def _check_url(setting: Setting, value: str) -> None:
+    """Refuse an address that could not work or would leak. The message never
+    repeats the address: it may be the very thing carrying a key."""
+    try:
+        parts = urlsplit(value)
+        host, _ = parts.hostname, parts.port
+    except ValueError:
+        host = None
+    if not host or parts.scheme not in ("http", "https") or re.search(r"\s", value):
+        raise SettingsError(f"{setting.label} must be a full https:// address")
+    if parts.scheme == "http" and host not in _LOCAL_HOSTS:
+        raise SettingsError(
+            f"{setting.label} must use https: the token would otherwise cross "
+            "the network unencrypted"
+        )
+    if mask_url(value) != value:
+        raise SettingsError(
+            f"{setting.label} has a key or password in it. Put that in the "
+            "Access token field and leave it out of the address"
+        )
+
+
+def clean_token(raw: str) -> str:
+    """A pasted token, checked for what would break the header it goes in."""
+    value = re.sub(r"^bearer\s+", "", str(raw).strip(), flags=re.I)
+    if not re.fullmatch(r"[\x21-\x7e]{1,4096}", value):
+        raise SettingsError(
+            "Access token: that has spaces or characters no token has. Paste "
+            "the token alone"
+        )
+    return value
+
+
+# What the page sends to remove a saved secret. A blank box means "leave it",
+# so removing one has to be said out loud.
+CLEAR = {"clear": True}
+
+
+def _secret_edit(raw, saved: str) -> tuple[bool, str | None]:
+    """(is this an edit, new value or None to remove) for a secret field."""
+    if raw == CLEAR:
+        return bool(saved), None
+    if isinstance(raw, str) and raw.strip():
+        value = clean_token(raw)
+        return value != saved, value
+    return False, None
 
 
 def _place(data, path: tuple[str, ...], value) -> None:
     """Set a value, creating the parents it needs."""
+    if value is None and _dig(data, path[:-1]) is None:
+        return  # nothing to remove, and no reason to create its parents
     node = data
     for part in path[:-1]:
         existing = node.get(part)
@@ -317,6 +764,10 @@ def _place(data, path: tuple[str, ...], value) -> None:
             node[part] = {}
         node = node[part]
     leaf = path[-1]
+    if isinstance(value, str):
+        value = _quoted(value)
+    elif isinstance(value, list):
+        value = [_quoted(v) for v in value]
 
     # An empty optional becomes an absent key rather than a null, so the
     # file keeps reading the way a hand-written one would.
@@ -331,6 +782,35 @@ def _place(data, path: tuple[str, ...], value) -> None:
     node[leaf] = value
 
 
+# Requests run in parallel, and a save reads the file, edits it and puts it
+# back: two at once would each undo the other. Re-entrant so api_settings can
+# hold it across write, read and source_status without a competing save
+# slipping in between.
+_saving = threading.RLock()
+
+
+def _backup_config(path: Path) -> None:
+    """Write config.yaml.bak atomically without ever widening its permissions."""
+    backup = path.with_suffix(path.suffix + ".bak")
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".bak.tmp", dir=path.parent
+    )
+    tmp = Path(tmp_name)
+    try:
+        try:
+            dst = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with path.open("rb") as src, dst:
+            shutil.copyfileobj(src, dst)
+        shutil.copystat(path, tmp)
+        os.replace(tmp, backup)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def write(config_path: str | Path, values: dict) -> list[str]:
     """Apply `values` to the config file. Returns the keys actually changed.
 
@@ -338,48 +818,279 @@ def write(config_path: str | Path, values: dict) -> list[str]:
     would not load is refused before the file is touched, and a crash
     mid-write cannot leave a half-written config behind.
     """
-    path = Path(config_path)
+    with _saving:
+        return _write(Path(config_path), values)
+
+
+def _write(path: Path, values: dict) -> list[str]:
     current = read(path)
 
     unknown = set(values) - set(BY_KEY)
     if unknown:
         raise SettingsError(f"Not a setting: {', '.join(sorted(unknown))}")
 
-    with path.open(encoding="utf-8") as handle:
-        data = _yaml().load(handle) or {}
+    raw_before = _load(path)
+    before = dict(_dig(raw_before, ("sources", "mcp")) or {}) if isinstance(
+        _dig(raw_before, ("sources", "mcp")), dict
+    ) else {}
+    text = path.read_text(encoding="utf-8")
+    try:
+        data = _yaml(text).load(text) or {}
+    except Exception as exc:
+        # ruamel is stricter than the pipeline about a key given twice.
+        raise SettingsError(
+            "config.yaml cannot be edited from here: "
+            + without_secrets(str(exc), raw_before)
+        ) from None
 
     changed = []
     for key, raw in values.items():
         setting = BY_KEY[key]
+        if setting.kind == "secret":
+            saved = str(before.get("token") or "").strip()
+            edited, secret = _for_setting(setting, _secret_edit, raw, saved)
+            if edited:
+                changed.append(key)
+                _place(data, setting.path, secret)
+            continue
         # Validate what changed, not what was merely sent back. The page
         # submits every field on every save, and a value hand-written into
         # the file that this page does not list is still that file's
         # business — refusing it would make the page unable to save at all.
-        if raw == current.get(key):
+        if type(raw) is type(current.get(key)) and raw == current.get(key):
             continue
-        cleaned = _clean(setting, raw)
-        if cleaned != current.get(key):
-            changed.append(key)
+        cleaned = _for_setting(setting, _clean, setting, raw)
+        if cleaned == current.get(key):
+            continue
+        if cleaned is None and _dig(data, setting.path) is None:
+            continue  # clearing a default that was never in the file
+        changed.append(key)
         _place(data, setting.path, cleaned)
 
     if not changed:
         return []
+
+    _keep_token_home(before, data, changed, values)
+    if not before:
+        _complete_new_mcp(data, values)
 
     # Render first, then check it still loads, then swap it in. Writing an
     # unloadable config would break every command including the one that
     # could fix it.
     temp = path.with_suffix(path.suffix + ".new")
     try:
-        with temp.open("w", encoding="utf-8", newline="\n") as handle:
-            _yaml().dump(data, handle)
-        load_config(temp)
-    except (YAMLError, ConfigError, OSError) as exc:
+        # Given the original's permissions before anything is written to it:
+        # the file can hold credentials, and a config someone locked down
+        # must not be readable for a moment either.
         temp.unlink(missing_ok=True)
-        raise SettingsError(f"Refused — the result would not load: {exc}") from exc
-
-    shutil.copy2(path, path.with_suffix(path.suffix + ".bak"))
-    os.replace(temp, path)
+        temp.touch(mode=0o600, exist_ok=False)
+        shutil.copymode(path, temp)
+        with temp.open("w", encoding="utf-8", newline="\n") as handle:
+            _yaml(text).dump(data, handle)
+        load_config(temp)
+        _backup_config(path)
+        os.replace(temp, path)
+    except Exception as exc:
+        # A YAML error quotes the line it failed on, which may be a key's.
+        detail = without_secrets(str(exc), raw_before, data)
+        raise SettingsError(f"Refused — the result would not load: {detail}") from exc
+    finally:
+        # Whatever went wrong, interrupts included: it is a copy of the token.
+        temp.unlink(missing_ok=True)
     return changed
+
+
+def _for_setting(setting: Setting, check, *args):
+    """Run a check, and have its refusal say which setting it was about."""
+    try:
+        return check(*args)
+    except SettingsError as exc:
+        exc.key = setting.key
+        raise
+
+
+def _complete_new_mcp(data, values: dict) -> None:
+    """Spell out a first `mcp:` block's switch and provider.
+
+    Without `enabled` the pipeline takes a block to be on. Someone who filled
+    the card in and left it off would otherwise have switched it on.
+    """
+    block = _dig(data, ("sources", "mcp"))
+    if not isinstance(block, dict) or not block:
+        return
+    block.setdefault("enabled", bool(values.get("sources.mcp.enabled")))
+    block.setdefault("provider", BY_KEY["sources.mcp.provider"].default)
+    order = [s.path[-1] for s in SETTINGS if s.group == MCP_GROUP]
+    data["sources"]["mcp"] = {k: block[k] for k in order if k in block}
+
+
+def _keep_token_home(before: dict, data, changed: list[str], values: dict) -> None:
+    """Refuse to point a saved token at a server it was not entered for.
+
+    The token is sent to whatever address the block names. Changing the
+    address alone would hand one service's key to another on the next Ingest.
+    """
+    if not {"sources.mcp.url", "sources.mcp.provider"} & set(changed):
+        return
+    if not str(before.get("token") or "").strip():
+        return
+    raw = values.get("sources.mcp.token")
+    if raw == CLEAR or (isinstance(raw, str) and raw.strip()):
+        return
+    old = mcp_origin(before)
+    if old and old != mcp_origin(_dig(data, ("sources", "mcp")) or {}):
+        refusal = SettingsError(
+            f"The saved access token belongs to {old}. Enter the token for "
+            "the new server, or clear the saved one"
+        )
+        refusal.key = "sources.mcp.token"
+        raise refusal
+
+
+def mcp_test_block(config_path: str | Path, form: dict) -> tuple[dict, str]:
+    """The `mcp:` block to test for what the page has typed so far, plus a
+    note when the saved token was left out of it.
+
+    The page cannot send the saved token back, having never been given it, so
+    it is added here, but only when the address is the one it was saved with.
+    Otherwise typing another address and pressing Test would be a way to have
+    the token delivered there.
+    """
+    saved = saved_mcp(config_path)
+    provider = _clean(BY_KEY["sources.mcp.provider"], form.get("provider"))
+    url = str(form.get("url") or "").strip()
+    saved_url = str(saved.get("url") or "").strip()
+    if url and url == mask_url(saved_url):
+        url = saved_url  # untouched, so the real one rather than the masked
+    else:
+        url = _clean(BY_KEY["sources.mcp.url"], url)
+    block = {"provider": provider, "url": url, "token": ""}
+
+    typed = str(form.get("token") or "").strip()
+    if typed:
+        block["token"] = clean_token(typed)
+        return block, ""
+    token = "" if form.get("clear_token") else str(saved.get("token") or "").strip()
+    here = mcp_origin(block)
+    at_home = bool(here) and here == mcp_origin(saved)
+    if provider == "custom" and here and not at_home:
+        # JOBPIPE_MCP_TOKEN belongs to no address in particular: the adapter
+        # sends it to whichever one it is given. Saving the address is what
+        # says this is the one it is meant for.
+        env = mcp_providers()["custom"]["env"]
+        if token or os.environ.get(env, "").strip():
+            held = "The saved token" if token else f"The token in {env}"
+            raise SettingsError(
+                f"{held} was not sent, because this is not the saved server "
+                "address. Type the token for this server, or save the address "
+                "first and test again"
+            )
+    if not token:
+        return block, ""
+    if at_home:
+        block["token"] = token
+        return block, ""
+    return block, (
+        "The saved token was not sent, because it belongs to a different "
+        "address. Enter the token for this one."
+    )
+
+
+def mcp_enabled(block: dict | None) -> bool:
+    """Whether ingest will use this `mcp:` block, asked of the adapter itself:
+    two opinions on what `enabled: n` means would show one and do the other."""
+    if not isinstance(block, dict) or not block:
+        return False
+    try:
+        from .sources import mcp
+    except ImportError:
+        return False
+    return mcp.is_enabled(block)
+
+
+# Provider credentials kept in the environment rather than config.yaml.
+_ENV_SECRET_KEYS = (
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "ADZUNA_APP_ID",
+    "ADZUNA_APP_KEY",
+    "APIFY_TOKEN",
+    "JOBPIPE_MCP_TOKEN",
+)
+
+
+def _url_secrets(url: str) -> set[str]:
+    """Credentials embedded in a URL: userinfo and secret-named query values."""
+    found: set[str] = set()
+    match = re.search(r"//([^/@]+)@", url)
+    if match:
+        userinfo = match.group(1)
+        found.add(userinfo)
+        _, colon, password = userinfo.partition(":")
+        if colon and password:
+            found.add(password)
+    _, mark, rest = url.partition("?")
+    if mark:
+        query = rest.partition("#")[0]
+        for part in query.split("&"):
+            name, eq, value = part.partition("=")
+            if eq and _SECRET_PARAM.search(name) and value.strip():
+                found.add(value)
+        for name, value in parse_qsl(query, keep_blank_values=False):
+            if _SECRET_PARAM.search(name) and value.strip():
+                found.add(value)
+    expanded: set[str] = set()
+    for item in found:
+        raw = item.strip()
+        if not raw:
+            continue
+        decoded = unquote(raw).strip()
+        expanded.update(v for v in (raw, decoded, quote(decoded, safe="")) if v)
+    return expanded
+
+
+def _collect_secrets(block, secrets: set[str], urls: list[str]) -> None:
+    if not isinstance(block, dict):
+        return
+    for key in ("token", "app_id", "app_key"):
+        value = str(block.get(key) or "").strip()
+        if value:
+            secrets.add(value)
+            secrets.add(quote(value, safe=""))
+    url = str(block.get("url") or "").strip()
+    if url:
+        if mask_url(url) != url:
+            urls.append(url)
+        secrets.update(_url_secrets(url))
+    sources = block.get("sources")
+    if isinstance(sources, dict):
+        for name in ("mcp", "adzuna"):
+            _collect_secrets(sources.get(name), secrets, urls)
+
+
+def without_secrets(text: str, *blocks) -> str:
+    secrets: set[str] = set()
+    urls: list[str] = []
+    for block in blocks:
+        _collect_secrets(block, secrets, urls)
+    env_keys = set(_ENV_SECRET_KEYS)
+    try:
+        env_keys.update(
+            info["env"] for info in mcp_providers().values() if info.get("env")
+        )
+    except ImportError:
+        pass
+    for env_name in env_keys:
+        value = (os.environ.get(env_name) or "").strip()
+        if value:
+            secrets.add(value)
+            secrets.add(quote(value, safe=""))
+    for url in sorted(set(urls), key=len, reverse=True):
+        text = text.replace(url, mask_url(url))
+    for secret in sorted(filter(None, secrets), key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return text
 
 
 def grouped() -> list[tuple[str, list[Setting]]]:

@@ -12,6 +12,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .config import AUTO, canonical_backend, source_on
+from .llm import env_key
+
 OK = "ok"
 WARN = "warn"
 FAIL = "fail"
@@ -38,32 +41,55 @@ def check_files(config) -> list[tuple[str, str, str]]:
 
 
 def check_backend(config) -> list[tuple[str, str, str]]:
-    backend = (config.backend or "api").lower()
-    if backend == "api":
-        if os.environ.get("ANTHROPIC_API_KEY"):
-            return [_check(OK, "backend: api", "ANTHROPIC_API_KEY is set")]
-        return [_check(FAIL, "backend: api", "ANTHROPIC_API_KEY is not set")]
+    """Whether the chosen backend can be reached, and the model it will use.
 
-    if backend in {"antigravity", "antigravity-cli", "agy"}:
+    Presence only, like the rest of the report: "auto" is reported as such
+    rather than resolved, which would take a network call.
+    """
+    backend = canonical_backend(config.backend)
+    label = f"backend: {backend}"
+
+    def model(value: str, auto: str) -> str:
+        return f"model={auto if (value or AUTO).lower() == AUTO else value}"
+
+    if backend == "api":
+        if env_key("ANTHROPIC_API_KEY"):
+            chosen = model(config.model, "auto (the newest Opus)")
+            return [_check(OK, label, f"ANTHROPIC_API_KEY is set, {chosen}")]
+        return [_check(FAIL, label, "ANTHROPIC_API_KEY is not set")]
+
+    if backend == "gemini":
+        if env_key("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+            chosen = model(config.gemini_model, "auto (the newest stable Flash)")
+            return [_check(OK, label, f"GEMINI_API_KEY is set, {chosen}")]
+        return [_check(FAIL, label, "GEMINI_API_KEY is not set")]
+
+    if backend == "antigravity":
         if shutil.which("agy"):
-            return [_check(
-                OK, f"backend: {backend}", f"agy CLI found, model={config.agy_model}"
-            )]
+            chosen = model(config.agy_model, "auto (the CLI's own default)")
+            return [_check(OK, label, f"agy CLI found, {chosen}")]
         return [_check(
-            FAIL, f"backend: {backend}",
+            FAIL, label,
             "agy CLI not on PATH — install from https://antigravity.google/cli",
         )]
 
-    if shutil.which("claude"):
-        return [_check(OK, f"backend: {backend}", f"claude CLI found, model={config.cli_model}")]
-    return [_check(FAIL, f"backend: {backend}", "claude CLI not on PATH")]
+    if backend == "claude-cli":
+        if shutil.which("claude"):
+            chosen = model(config.cli_model, "auto (the CLI's own default)")
+            return [_check(OK, label, f"claude CLI found, {chosen}")]
+        return [_check(FAIL, label, "claude CLI not on PATH")]
+
+    return [_check(
+        FAIL, label,
+        "unknown backend — use claude-cli, antigravity, api or gemini",
+    )]
 
 
 # Keys that belong under `sources:`. Indented one level too few, they parse
 # fine and do nothing — a silent no-op that reads as "no new jobs".
 SOURCE_KEYS = {
     "greenhouse", "lever", "ashby", "smartrecruiters", "adzuna",
-    "arbeitsagentur", "arbeitnow", "germantechjobs",
+    "arbeitsagentur", "arbeitnow", "germantechjobs", "mcp",
 }
 
 
@@ -105,6 +131,25 @@ def check_misplaced(config) -> list[tuple[str, str, str]]:
     ]
 
 
+def _check_mcp(block: dict) -> tuple[str, str]:
+    """Validate the MCP block offline: even a connection test needs the token
+    sent somewhere, which is not this command's call to make."""
+    from .sources import mcp
+    from .sources.base import SourceError
+
+    if not block:
+        return WARN, "no `mcp:` block"
+    if not mcp.is_enabled(block):
+        return WARN, "switched off (`enabled: false`)"
+    try:
+        return OK, mcp.check_config(block)
+    except SourceError as exc:
+        return FAIL, str(exc)
+
+
+OFF = "switched off in settings"
+
+
 def check_sources(config) -> list[tuple[str, str, str]]:
     """Report every source, including the ones doing nothing."""
     out = check_misplaced(config) + check_commented_out(config)
@@ -116,14 +161,18 @@ def check_sources(config) -> list[tuple[str, str, str]]:
         ("ashby", config.ashby_orgs),
         ("smartrecruiters", config.smartrecruiters_companies),
     ]:
-        if values:
+        if not source_on(config.sources, label):
+            out.append(_check(WARN, label, OFF))
+        elif values:
             configured += 1
             out.append(_check(OK, label, f"{len(values)} board(s): {', '.join(values[:4])}"))
         else:
             out.append(_check(WARN, label, "none configured"))
 
     az = config.adzuna
-    if not az:
+    if not source_on(config.sources, "adzuna"):
+        out.append(_check(WARN, "adzuna", OFF))
+    elif not az:
         if "adzuna" in (config.raw or {}):
             out.append(_check(FAIL, "adzuna", "block found, but not under `sources:`"))
         else:
@@ -147,7 +196,9 @@ def check_sources(config) -> list[tuple[str, str, str]]:
             ))
 
     ba = config.arbeitsagentur
-    if not ba:
+    if not source_on(config.sources, "arbeitsagentur"):
+        out.append(_check(WARN, "arbeitsagentur", OFF))
+    elif not ba:
         out.append(_check(WARN, "arbeitsagentur", "no `arbeitsagentur:` block"))
     elif not (ba.get("queries") or []):
         # The silent-failure shape again: a block with nothing to ask for.
@@ -169,14 +220,20 @@ def check_sources(config) -> list[tuple[str, str, str]]:
         ("germantechjobs", config.germantechjobs,
          lambda b: f"{len(b.get('keywords') or []) or 'no'} keyword filter(s)"),
     ]:
-        if not block:
+        if not source_on(config.sources, label):
+            out.append(_check(WARN, label, OFF))
+        elif not block:
             out.append(_check(WARN, label, f"no `{label}:` block"))
         else:
             configured += 1
             out.append(_check(OK, label, detail(block)))
 
+    status, detail = _check_mcp(config.mcp)
+    configured += status == OK
+    out.append(_check(status, "mcp", detail))
+
     if configured == 0 and not any(s == FAIL for s, _, _ in out):
-        out.append(_check(FAIL, "sources", "nothing is configured — `ingest` will find nothing"))
+        out.append(_check(FAIL, "sources", "nothing is configured and switched on — `ingest` will find nothing"))
     return out
 
 

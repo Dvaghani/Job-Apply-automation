@@ -9,6 +9,8 @@ venv/
 config.yaml
 # The settings page's own backup, rewritten on every save.
 config.yaml.bak
+# The next version while a save is being checked, normally gone in a moment.
+config.yaml.new
 profile.md
 resume.json
 # Per-language masters: resume.de.json and friends.
@@ -49,3 +51,4 @@ photo.pre-flowcv.jpg
 # Signing key and certificate — a local secret, never shared.
 my_signature_key.pem
 my_signature_cert.pem
+jobs.db.before-reset-*

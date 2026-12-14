@@ -74,3 +74,63 @@ def test_no_sources_configured_is_reported(tmp_path):
     config = Config(db_path=str(tmp_path / "t.db"))
     report = ingest.run(config, db.connect(config.db_path))
     assert any("no sources configured" in e for e in report.errors)
+
+
+def test_lone_surrogates_from_any_source_are_cleaned_and_stored(monkeypatch, tmp_path):
+    jobs = [
+        make(
+            source="adzuna",
+            source_id="id-\ud83d",
+            company="Acme\ud83d",
+            title="Senior \ud83d\ude00 Engineer\udc00",
+            url="https://example.com/\ud83d",
+            location="Berlin\x00",
+            description="Great role \ud83d\x00",
+            posted_at="2026-12-01\ud83d",
+            raw={"k\ud83d": "v\udc00"},
+        ),
+        make(source="greenhouse", source_id="2", company="Beta", title="Staff Engineer"),
+    ]
+    config = Config(sources={"greenhouse": ["acme"]}, db_path=str(tmp_path / "t.db"))
+    monkeypatch.setattr(ingest, "collect", lambda cfg, rep: jobs)
+    conn = db.connect(config.db_path)
+    report = ingest.run(config, conn)
+    assert report.errors == []
+    assert report.inserted == 2
+    stored = db.get(conn, jobs[0].fingerprint())
+    assert stored["company"] == "Acme"
+    assert stored["title"] == "Senior \U0001f600 Engineer"
+    assert stored["description"] == "Great role "
+    assert "\x00" not in stored["location"]
+
+
+def test_one_unstorable_job_is_reported_without_losing_the_others(monkeypatch, tmp_path):
+    jobs = [
+        make(source_id="1", title="First Engineer"),
+        make(source_id="2", title="Broken Engineer", salary_min=10**30),
+        make(source_id="3", title="Third Engineer"),
+    ]
+    config = Config(sources={"greenhouse": ["acme"]}, db_path=str(tmp_path / "t.db"))
+    monkeypatch.setattr(ingest, "collect", lambda cfg, rep: jobs)
+    conn = db.connect(config.db_path)
+    report = ingest.run(config, conn)
+    assert report.inserted == 2
+    assert len(report.errors) == 1
+    assert "greenhouse/2" in report.errors[0]
+    assert db.get(conn, jobs[0].fingerprint()) is not None
+    assert db.get(conn, jobs[1].fingerprint()) is None
+    assert db.get(conn, jobs[2].fingerprint()) is not None
+
+
+def test_a_source_switched_off_is_not_asked(monkeypatch):
+    asked = []
+    monkeypatch.setattr(ingest.adzuna, "fetch", lambda **kw: asked.append("adzuna") or [])
+    monkeypatch.setattr(ingest.lever, "fetch", lambda site: asked.append("lever") or [])
+    sources = {"adzuna": {"app_id": "i", "app_key": "k", "queries": ["x"]}, "lever": ["a"]}
+    ingest.collect(Config(sources=sources), ingest.IngestReport())
+    assert asked == ["lever", "adzuna"]
+
+    asked.clear()
+    report = ingest.IngestReport()
+    ingest.collect(Config(sources={**sources, "enabled": {"adzuna": False}}), report)
+    assert asked == ["lever"] and report.errors == []

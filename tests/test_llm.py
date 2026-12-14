@@ -353,3 +353,142 @@ def test_agy_rejects_a_wrong_shape_even_when_successful(monkeypatch):
     monkeypatch.setattr(llm.subprocess, "run", fake_run(envelope))
     with pytest.raises(LLMError, match="not usable"):
         backend.complete("sys", "prompt", Shape)
+
+
+# --- which model a backend runs --------------------------------------------
+
+def test_auto_sends_no_model_flag_to_either_cli(monkeypatch):
+    """The CLIs know their own newest model; naming one is how it goes stale."""
+    monkeypatch.setattr(llm.shutil, "which", lambda name: f"/usr/bin/{name}")
+    commands = []
+
+    def run(cmd, **kwargs):
+        commands.append(cmd)
+        answer = '{"score": 1, "reason": "r"}'
+        return subprocess.CompletedProcess(
+            cmd, 0, stderr="",
+            stdout=json.dumps({"result": answer, "response": answer, "status": "SUCCESS"}),
+        )
+
+    monkeypatch.setattr(llm.subprocess, "run", run)
+    llm.build(Config(backend="claude-cli", cli_model="auto")).complete("s", "p", Shape)
+    llm.build(Config(backend="antigravity")).complete("s", "p", Shape)
+    assert [cmd[0] for cmd in commands] == ["claude", "agy"]
+    assert not any("--model" in cmd for cmd in commands)
+
+
+def test_auto_is_resolved_once_per_build(monkeypatch):
+    from jobpipe import model_catalog
+
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    calls = []
+    monkeypatch.setattr(
+        model_catalog, "resolve", lambda *args: calls.append(args) or "gemini-x"
+    )
+
+    class Reply:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            text = '{"score": 1, "reason": "r"}'
+            return {"candidates": [{"content": {"parts": [{"text": text}]}}]}
+
+    urls = []
+    import requests
+    monkeypatch.setattr(requests, "post", lambda url, **kw: urls.append(url) or Reply())
+
+    backend = llm.build(Config(backend="gemini"))
+    backend.complete("s", "p", Shape)
+    backend.complete("s", "p", Shape)
+    assert calls == [("gemini", "auto")]
+    assert len(urls) == 2 and all("gemini-x:generateContent" in u for u in urls)
+
+
+# --- a retired model says what to change -----------------------------------
+
+@pytest.mark.parametrize("message", [
+    'invalid model "old-1" (valid choices: a, b)',
+    "failed to resolve model \"old-1\": model not found",
+])
+def test_agy_names_a_refused_model(monkeypatch, message):
+    monkeypatch.setattr(llm.shutil, "which", lambda name: "/usr/bin/agy")
+    monkeypatch.setattr(
+        llm.subprocess, "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr=message),
+    )
+    with pytest.raises(LLMError, match="(?s)old-1.*Settings.*agy_model"):
+        llm.AntigravityCliBackend("old-1").complete("s", "p", Shape)
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_claude_cli_names_a_refused_model(monkeypatch, returncode):
+    backend = cli(monkeypatch)
+    envelope = json.dumps({
+        "is_error": True,
+        "result": "There's an issue with the selected model (sonnet). It may not exist.",
+    })
+    monkeypatch.setattr(llm.subprocess, "run", fake_run(envelope, returncode))
+    with pytest.raises(LLMError, match="(?s)'sonnet'.*Settings.*cli_model"):
+        backend.complete("s", "p", Shape)
+
+
+@pytest.mark.parametrize("message", [
+    "models/old-1 is not found for API version v1beta",
+    "The model `old-1` does not exist",
+    "unknown model old-1",
+    "model old-1 has been retired",
+    'API Error: 404 {"type":"not_found_error","message":"model: old-1"}',
+])
+def test_refusals_are_recognised(message):
+    assert llm._refused_model(message)
+
+
+@pytest.mark.parametrize("message", [
+    "usage limit reached",
+    "model capacity not available",
+    "The model is not available right now, try again later",
+    "RESOURCE_EXHAUSTED: model old-1 is overloaded",
+    "model old-1 not found: quota exceeded",
+    "model old-1 failed. Config file not found",
+])
+def test_an_unrelated_cli_failure_does_not_blame_the_model(monkeypatch, message):
+    backend = cli(monkeypatch)
+    monkeypatch.setattr(llm.subprocess, "run", fake_run(message, 1))
+    with pytest.raises(LLMError) as caught:
+        backend.complete("s", "p", Shape)
+    assert "refused the model" not in str(caught.value)
+
+
+def test_gemini_names_a_refused_model_and_hides_the_key(monkeypatch):
+    import requests
+
+    monkeypatch.setenv("GEMINI_API_KEY", "sekret")
+
+    class Reply:
+        status_code = 404
+        text = "models/old-1 is not found (key sekret)"
+
+    monkeypatch.setattr(requests, "post", lambda url, **kw: Reply())
+    with pytest.raises(LLMError, match="(?s)old-1.*Settings.*gemini_model") as caught:
+        llm.GeminiApiBackend("old-1").complete("s", "p", Shape)
+    assert "sekret" not in str(caught.value)
+
+
+def test_the_anthropic_api_names_a_refused_model(monkeypatch):
+    import anthropic
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    backend = llm.ApiBackend("old-1")
+
+    class NotFound(anthropic.NotFoundError):
+        def __init__(self):
+            Exception.__init__(self, "model: old-1")
+
+    class Messages:
+        def parse(self, **kwargs):
+            raise NotFound()
+
+    backend.client = type("Client", (), {"messages": Messages()})()
+    with pytest.raises(LLMError, match="(?s)old-1.*Settings.*`model`"):
+        backend.complete("s", "p", Shape)

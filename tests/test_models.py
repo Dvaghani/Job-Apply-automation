@@ -1,4 +1,4 @@
-from jobpipe.models import Job, normalize_company, normalize_title, strip_html
+from jobpipe.models import Job, normalize_company, normalize_title, stated_company, strip_html
 
 
 def make(**kw):
@@ -54,3 +54,11 @@ def test_normalize_title_strips_stacked_suffixes():
 def test_normalize_title_keeps_inner_parentheticals():
     # Only trailing brackets are noise — a mid-title qualifier is signal.
     assert normalize_title("Engineer (Backend) - Payments") == "engineer (backend) - payments"
+
+
+def test_stated_company_treats_unbekannt_like_unknown():
+    for unnamed in ("unknown", "Unknown", "unknown (board.example/1)",
+                    "unbekannt", "Unbekannt", "unbekannt (board.example/1)"):
+        assert stated_company(unnamed) == ""
+    assert stated_company("Unknown Worlds") == "Unknown Worlds"
+    assert stated_company("Unbekannt GmbH") == "Unbekannt GmbH"

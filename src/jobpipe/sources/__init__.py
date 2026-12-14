@@ -8,6 +8,7 @@ from . import (
     germantechjobs,
     greenhouse,
     lever,
+    mcp,
     smartrecruiters,
 )
 from .base import NotFound, SourceError
@@ -20,6 +21,7 @@ __all__ = [
     "germantechjobs",
     "greenhouse",
     "lever",
+    "mcp",
     "smartrecruiters",
     "NotFound",
     "SourceError",

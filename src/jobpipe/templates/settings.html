@@ -7,6 +7,11 @@
 {% endblock %}
 
 {% block style %}
+  /* So the save bar never sits on top of the field being typed in. */
+  html{scroll-padding-bottom:90px}
+  .sub code{overflow-wrap:anywhere}
+  .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);
+    white-space:nowrap}
   .jump{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:22px}
   .jump a{padding:8px 15px;border-radius:999px;border:1px solid var(--line);
     background:var(--surface);color:var(--muted);text-decoration:none;
@@ -15,17 +20,28 @@
   .section{background:var(--surface);border:1px solid var(--line);
     border-radius:var(--radius);box-shadow:var(--shadow);padding:24px;
     margin-bottom:18px;scroll-margin-top:88px}
+  .section:focus{outline:none}
   .section > h2{margin:0 0 4px;font-size:18px}
   .section > .desc{color:var(--muted);font-size:13.5px;margin-bottom:18px;max-width:720px}
   .fields{display:grid;grid-template-columns:1fr 1fr;gap:18px 22px}
   @media(max-width:760px){.fields{grid-template-columns:1fr}}
   .field{min-width:0}
   .field.wide{grid-column:1/-1}
-  .field > label{display:block;font-weight:700;font-size:14px;margin-bottom:3px}
+  /* .field sets no display, but a class elsewhere may: hidden must win. */
+  [hidden]{display:none !important}
+  a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,
+  textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .field > label,.field > .label{display:block;font-weight:700;font-size:14px;margin-bottom:3px}
   .field .help{color:var(--muted);font-size:12.5px;line-height:1.45;margin-bottom:8px}
-  .field select,.field input[type=text]{width:100%}
+  .field select,.field input[type=text],.field input[type=url],
+  .field input[type=password]{width:100%}
+  .field input[type=password]{font:inherit;font-size:14px;color:var(--ink);
+    background:var(--surface);border:1px solid var(--line);border-radius:10px;
+    padding:9px 12px;min-height:40px}
+  .field textarea.code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    font-size:13px}
   .field input[type=number]{width:130px}
-  .field input.bad{border-color:var(--bad)}
+  .field input.bad,.field select.bad,.field textarea.bad{border-color:var(--bad)}
   .terms{display:flex;flex-direction:column;gap:7px}
   .term{display:flex;gap:8px;align-items:center}
   .term input{flex:1;min-width:0;min-height:36px;padding:6px 11px}
@@ -33,133 +49,291 @@
   .term .count.wide{color:var(--warn)} .term .count.none{color:var(--bad)}
   .term .count.good{color:var(--good)}
   .term button{min-height:34px;padding:0 11px}
+  /* On narrow screens a fixed count column squeezes the term input to a sliver. */
+  @media(max-width:540px){.term{flex-wrap:wrap} .term input{flex:1 1 160px}
+    .term .count{flex:1 0 100%;order:1;min-width:0} .term .count:empty{display:none}}
   .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
   .chip{font-size:12.5px;font-weight:600;padding:5px 11px;border-radius:999px;
-    border:1px solid var(--line);color:var(--muted);cursor:pointer;background:var(--bg)}
+    border:1px dashed var(--muted);color:var(--muted);cursor:pointer;
+    background:transparent;min-height:0;line-height:1.45}
+  .suggest{font-size:12.5px;color:var(--muted);margin:12px 0 0}
+  .suggest + .chips{margin-top:6px}
   .chip:hover{border-color:var(--accent);color:var(--accent)}
   .scope{display:flex;align-items:center;gap:9px;margin-top:10px;
     font-size:13.5px;color:var(--muted);font-weight:600}
-  .scope select{min-height:36px;padding:5px 10px}
+  .scope{flex-wrap:wrap}
+  .scope select{width:auto;max-width:100%;min-height:36px;padding:5px 10px}
+  /* Saved but not sent. The note beside the menu says so in words. */
+  textarea.unused{color:var(--muted);background:var(--bg);border-style:dashed}
+  .note{font-size:12.5px;line-height:1.45;color:var(--muted);margin-top:8px}
+  .note.bad{color:var(--bad)} .note.good{color:var(--good)}
+  /* A few choices, all in sight. Radio buttons underneath, so arrow keys and
+     screen readers get what they expect. */
+  .choices{display:flex;flex-wrap:wrap;gap:7px;border:0;padding:0;margin:0;min-width:0}
+  .choices legend{font-weight:700;font-size:14px;margin-bottom:3px;padding:0}
+  .choices .help{flex-basis:100%;margin-bottom:2px}
+  .choices label{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;
+    border:1px solid var(--line);border-radius:10px;cursor:pointer;font-size:14px;
+    font-weight:600;background:var(--surface)}
+  .choices label:hover{border-color:var(--accent)}
+  .choices input{position:absolute;opacity:0;width:1px;height:1px}
+  .choices label:has(input:checked){background:var(--accent-soft);color:var(--accent);
+    border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+  .choices label:has(input:checked)::before{content:"✓";margin-right:7px}
+  .choices label:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+  .choices.two{gap:0}
+  .choices.two label{border-radius:0;min-height:34px;font-size:13.5px}
+  .choices.two label:first-of-type{border-radius:9px 0 0 9px}
+  .choices.two label:last-of-type{border-radius:0 9px 9px 0;margin-left:-1px}
+  .tone-about{font-size:13.5px;color:var(--muted);margin:10px 0 0}
+  #w-custom-field{margin-top:14px}
+  .text-head{display:flex;align-items:center;justify-content:space-between;
+    gap:8px 16px;flex-wrap:wrap;margin-bottom:5px}
+  .text-head > label{font-weight:700;font-size:14px}
+  .inline{display:flex;gap:8px;align-items:center}
+  .inline > select,.inline > input{flex:1;min-width:0}
+  .custom-id{margin-top:10px}
+  .custom-id label{display:block;font-size:12.5px;font-weight:650;margin-bottom:4px}
+
+  /* One card per job source. The border is mixed darker than the page's
+     hairlines on purpose: telling where one source ends is its whole job. */
+  .sources{display:grid;grid-template-columns:1fr 1fr;gap:20px 22px}
+  .source{--edge:color-mix(in srgb,var(--muted) 45%,var(--line));
+    min-width:0;border:1px solid var(--edge);border-radius:14px;
+    background:var(--surface);overflow:clip;scroll-margin-top:88px;align-self:start}
+  .source.wide{grid-column:1/-1}
+  .source > header{background:var(--bg);padding:14px 18px;position:relative}
+  .source > .fields{border-top:1px solid var(--edge)}
+  /* The whole header row opens the card; the button is what carries it. */
+  .toggle{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:9px}
+  .toggle::after{content:"";position:absolute;inset:0}
+  .toggle::before{content:"";width:7px;height:7px;flex:none;border:solid var(--muted);
+    border-width:0 2px 2px 0;transform:rotate(-45deg);transition:transform .12s}
+  .toggle[aria-expanded=true]::before{transform:rotate(45deg) translate(-1px,-1px)}
+  .toggle:focus-visible::after{outline:2px solid var(--accent);outline-offset:-3px;
+    border-radius:13px}
+  .source > header:hover h3{color:var(--accent)}
+  @media(prefers-reduced-motion:reduce){.toggle::before{transition:none}}
+  .source .name{display:flex;align-items:center;justify-content:space-between;
+    gap:6px 12px;flex-wrap:wrap}
+  .source h3{margin:0;font-size:17px;font-weight:750;letter-spacing:-.01em}
+  .source header p{margin:4px 0 0;color:var(--muted);font-size:13px;max-width:680px}
+  .source .why{font-size:12.5px;color:var(--muted);font-weight:500}
+  .source > .fields{padding:18px}
+  .source:not(.wide) > .fields{grid-template-columns:1fr}
+  .state,.right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .right{gap:8px 12px}
+  /* Above the header's click area, or it would open the card instead. */
+  .switch{position:relative;z-index:1;display:flex;cursor:pointer;padding:6px;margin:-6px}
+  .switch input{appearance:none;flex:none;width:40px;height:23px;margin:0;cursor:pointer;
+    border-radius:999px;background:var(--muted);position:relative;transition:background .12s}
+  .switch input::after{content:"";position:absolute;top:3px;left:3px;width:17px;height:17px;
+    border-radius:50%;background:var(--surface);transition:transform .12s}
+  .switch input:checked{background:var(--accent)}
+  .switch input:checked::after{transform:translateX(17px)}
+  .switch input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .source:has(.switch input:not(:checked)) > .fields{opacity:.55}
+  @media(prefers-reduced-motion:reduce){.switch input,.switch input::after{transition:none}}
+  .jump.small-jump{margin:0 0 20px;gap:6px}
+  .jump.small-jump a{padding:6px 12px;font-size:13px}
+  .jump .at{font-weight:500} .jump .on .at{color:var(--good);font-weight:700}
+  .jump .warn .at{color:var(--warn);font-weight:700}
+  .pill.warn{color:var(--warn);border-color:var(--warn)}
+  .note.warn{color:var(--warn);font-weight:600}
+  @media(max-width:860px){.section,.source{scroll-margin-top:12px}}
+  @media(max-width:760px){.sources{grid-template-columns:1fr}
+    .section{padding:18px 14px} .source > .fields{padding:16px 14px}
+    .source > header{padding:13px 14px}}
+
+  .tools{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px;
+    max-height:360px;overflow:auto}
+  .tools button{width:100%;display:block;text-align:left;white-space:normal;
+    line-height:1.45;padding:10px 13px;height:auto}
+  .tools button b{display:block;overflow-wrap:anywhere}
+  .tools button span{display:block;color:var(--muted);font-weight:450;
+    font-size:12.5px;overflow-wrap:anywhere}
+  .tools button[aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft)}
   .models{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
   @media(max-width:900px){.models{grid-template-columns:1fr 1fr}}
   @media(max-width:540px){.models{grid-template-columns:1fr}}
   .model{border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--bg)}
   .model b{font-size:13.5px;display:block;margin-bottom:4px}
   .model p{color:var(--muted);font-size:12.5px;margin:8px 0 0}
-  .savebar{position:sticky;bottom:16px;background:var(--surface);
-    border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);
-    padding:14px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-  #saved{font-size:13.5px} #saved.ok{color:var(--good)} #saved.bad{color:var(--bad)}
+  .savebar{position:sticky;bottom:12px;z-index:10;background:var(--surface);
+    border:1px solid var(--accent);border-radius:14px;
+    box-shadow:0 6px 24px rgba(20,23,38,.18);
+    padding:9px 9px 9px 18px;display:flex;align-items:center;gap:10px}
+  #bar-text{flex:1;min-width:0;font-size:13.5px;font-weight:600;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* An answer is read in full, however long; only the list of names may be cut. */
+  #bar-text.ok,#bar-text.bad{white-space:normal;line-height:1.4}
+  #bar-text.ok{color:var(--good)} #bar-text.bad{color:var(--bad)}
+  #bar-text.bad .ok{color:var(--good)}
+  @media(max-width:760px){.savebar{bottom:8px;padding:6px 6px 6px 13px;gap:6px}
+    .savebar button{min-height:36px;padding:0 13px} #bar-text{font-size:13px}}
 {% endblock %}
 
 {% macro render_field(s) %}
-  <div class="field {{ 'wide' if s.kind == 'list' }}"
-       data-key="{{ s.key }}" data-kind="{{ s.kind }}">
-    <label for="f-{{ s.key }}">{{ s.label }}</label>
-    {% if s.help %}<div class="help">{{ s.help }}</div>{% endif %}
+  {% set id = 'f-' ~ s.key %}
+  <div class="field {{ 'wide' if s.kind in ('list', 'json') }}"
+       data-key="{{ s.key }}" data-kind="{{ s.kind }}"
+       {% if s.placeholder %}data-placeholder="{{ s.placeholder }}"{% endif %}
+       {% if s.backend %}data-backend="{{ s.backend }}" hidden{% endif %}>
+    {% if s.kind in ('list', 'bool') %}
+    <span class="label" id="l-{{ s.key }}">{{ s.label }}</span>
+    {% else %}
+    <label for="{{ id }}">{{ s.label }}</label>
+    {% endif %}
+    {% if s.help %}<div class="help" id="h-{{ s.key }}">{{ s.help }}</div>{% endif %}
+    {% set described = 'aria-describedby="h-' ~ s.key ~ '"' if s.help else '' %}
     {% if s.kind == 'list' %}
-      <div class="terms" id="f-{{ s.key }}"></div>
+      <div class="terms" id="{{ id }}" role="group" aria-labelledby="l-{{ s.key }}"></div>
       <div class="row" style="margin-top:9px">
-        <button type="button" class="add small">+ Add</button>
+        <button type="button" class="add small"
+                aria-label="Add to {{ s.group }}: {{ s.label }}">+ Add</button>
         {% if s.key.endswith('arbeitsagentur.queries') %}
           <button type="button" class="probe-all small">Probe all</button>
         {% endif %}
       </div>
       {% if s.key.endswith('arbeitsagentur.queries') %}
-        <div class="chips">
+        <div class="note" id="probe-out" role="status"></div>
+        <p class="suggest" id="suggest-label">Suggestions, click to add</p>
+        <div class="chips" role="group" aria-labelledby="suggest-label">
           {% for t in ['HiL','Steuergerät','ECU','AUTOSAR','CAN',
                        'Testautomatisierung','Embedded Softwareentwickler',
                        'ADAS','Bildverarbeitung','Python Entwickler'] %}
-            <span class="chip">{{ t }}</span>
+            <button type="button" class="chip" data-term="{{ t }}"
+                    aria-label="Add {{ t }}">+ {{ t }}</button>
           {% endfor %}
         </div>
       {% endif %}
     {% elif s.kind == 'bool' %}
       <label class="row" style="font-weight:550;cursor:pointer">
-        <input type="checkbox" id="f-{{ s.key }}"> Enabled</label>
+        <input type="checkbox" id="{{ id }}" aria-labelledby="l-{{ s.key }}"
+               {{ described | safe }}> Enabled</label>
     {% elif s.kind == 'choice' %}
-      <select id="f-{{ s.key }}">
+      <select id="{{ id }}" {{ described | safe }}>
         {% for value, label in s.choices %}
           <option value="{{ value }}">{{ label }}</option>
         {% endfor %}
       </select>
+    {% elif s.kind == 'model' %}
+      <div class="inline">
+        <select id="{{ id }}" aria-describedby="h-{{ s.key }} n-{{ s.key }}"></select>
+        <button type="button" class="refresh"
+                aria-label="Refresh the list of {{ s.label }}s">Refresh</button>
+      </div>
+      <div class="custom-id" hidden>
+        <label for="c-{{ s.key }}">Custom model id</label>
+        <input type="text" id="c-{{ s.key }}" autocomplete="off"
+               autocapitalize="off" spellcheck="false">
+      </div>
+      <div class="note" id="n-{{ s.key }}" role="status"></div>
+    {% elif s.kind == 'secret' %}
+      <div class="inline">
+        <input type="password" id="{{ id }}" autocomplete="new-password"
+               aria-describedby="h-{{ s.key }} n-{{ s.key }}">
+        <button type="button" class="clear" hidden>Clear</button>
+      </div>
+      <div class="note" id="n-{{ s.key }}" role="status"></div>
+    {% elif s.kind == 'json' %}
+      <textarea id="{{ id }}" class="code" rows="3" spellcheck="false"
+                aria-describedby="h-{{ s.key }} n-{{ s.key }}"></textarea>
+      <div class="note" id="n-{{ s.key }}" role="status"></div>
     {% elif s.kind == 'int' %}
-      <input type="number" id="f-{{ s.key }}"
+      <input type="number" step="1" id="{{ id }}" {{ described | safe }}
         {% if s.minimum is not none %}min="{{ s.minimum }}"{% endif %}
         {% if s.maximum is not none %}max="{{ s.maximum }}"{% endif %}
-        placeholder="Any">
+        placeholder="{{ s.placeholder or s.default or 'Any' }}">
     {% else %}
-      <input type="text" id="f-{{ s.key }}" placeholder="{{ s.placeholder }}">
+      <input type="{{ 'url' if s.kind == 'url' else 'text' }}" id="{{ id }}"
+             {{ described | safe }} placeholder="{{ s.placeholder }}">
     {% endif %}
   </div>
 {% endmacro %}
 
+{# A text of the user's own, whether to use it, and where. "Don't use" is the
+   scope "none" in writing.json; the page keeps the two questions apart so that
+   switching a text off and on again does not lose where it applied. #}
+{% macro own_text(id, label, help, rows, placeholder, text, scope, usual) %}
+  <div class="field wide own-text" id="{{ id }}-field">
+    <div class="text-head">
+      <label for="{{ id }}">{{ label }}</label>
+      <fieldset class="choices two">
+        <legend class="sr">Use this: {{ label }}</legend>
+        <label><input type="radio" name="{{ id }}-use" value="yes"
+          {{ 'checked' if scope != 'none' }}>Use</label>
+        <label><input type="radio" name="{{ id }}-use" value="no"
+          {{ 'checked' if scope == 'none' }}>Don't use</label>
+      </fieldset>
+    </div>
+    <div class="help" id="{{ id }}-help">{{ help }}</div>
+    <textarea id="{{ id }}" rows="{{ rows }}" aria-describedby="{{ id }}-help {{ id }}-note"
+      placeholder="{{ placeholder }}">{{ text }}</textarea>
+    <div class="scope"><span class="scope-pick"><label for="{{ id }}-scope">Applies to</label>
+      <select id="{{ id }}-scope" data-usual="{{ usual }}">
+        {% for value, name in [('both', 'Cover letter and resume'),
+                               ('cover', 'Cover letter only'), ('resume', 'Resume only')] %}
+        <option value="{{ value }}" {{ 'selected' if value == (usual if scope == 'none' else scope) }}>{{ name }}</option>
+        {% endfor %}
+      </select></span>
+      <span class="scope-note" id="{{ id }}-note" role="status"></span></div>
+  </div>
+{% endmacro %}
+
 {% block content %}
-  <div class="jump">
+  <nav class="jump" aria-label="Sections">
     <a href="#writing">Writing style</a>
     <a href="#model">AI model</a>
     <a href="#search">Job search</a>
     <a href="#filters">Filters</a>
-  </div>
+  </nav>
+  <p class="muted small" style="margin:-8px 0 22px">Writing style applies to the next
+    letter or resume, job search and filters to the next Ingest. The AI model section
+    applies after restarting the dashboard.</p>
 
   <!-- Writing style -->
-  <section class="section" id="writing">
+  <section class="section" tabindex="-1" id="writing">
     <h2>Writing style</h2>
     <p class="desc">How generated resumes and cover letters sound. The default
       already writes like a person — plain, specific, no “I am excited to
       apply”. Everything here is optional; add only what makes it sound
       more like you.</p>
     <div class="fields">
-      <div class="field">
-        <label for="w-tone">Tone</label>
-        <div class="help">The overall voice of generated documents.</div>
-        <select id="w-tone">
-          {% for value, label in tones.items() %}
-          <option value="{{ value }}" {{ 'selected' if writing.tone == value }}>
-            {{ value | capitalize }} — {{ label }}</option>
+      <div class="field wide">
+        <fieldset class="choices" id="w-tone">
+          <legend>Tone</legend>
+          <div class="help">The overall voice of generated documents.</div>
+          {% for value, about in tones.items() %}
+          <label><input type="radio" name="w-tone" value="{{ value }}" data-about="{{ about }}"
+            {{ 'checked' if writing.tone == value }}>{{ value | capitalize }}</label>
           {% endfor %}
-        </select>
+        </fieldset>
+        <p class="tone-about" id="w-tone-about" role="status"></p>
+        <div id="w-custom-field" hidden>
+          <label for="w-custom" class="sr">Your tone</label>
+          <div class="help" id="w-custom-help">Left empty, the natural tone is used.</div>
+          <textarea id="w-custom" rows="2" aria-describedby="w-custom-help"
+            placeholder="e.g. Dry and factual, a little understated. British spelling.">{{ writing.custom_tone }}</textarea>
+        </div>
       </div>
-      <div class="field"></div>
-      <div class="field wide">
-        <label for="w-prompt">Your system prompt</label>
-        <div class="help">Standing instructions in your own words, e.g.
-          “Short sentences. Never say passionate. Mention I am based in
-          Chemnitz and open to relocation.”</div>
-        <textarea id="w-prompt" rows="3"
-          placeholder="Leave empty to use the built-in human tone.">{{ writing.system_prompt }}</textarea>
-        <div class="scope">Applies to
-          <select id="w-prompt-scope">
-            <option value="both" {{ 'selected' if writing.system_prompt_scope=='both' }}>Cover letter and resume</option>
-            <option value="cover" {{ 'selected' if writing.system_prompt_scope=='cover' }}>Cover letter only</option>
-            <option value="resume" {{ 'selected' if writing.system_prompt_scope=='resume' }}>Resume only</option>
-          </select></div>
-      </div>
-      <div class="field wide">
-        <label for="w-stories">Your stories</label>
-        <div class="help">Real anecdotes in your own words — a bug you hunted,
-          a thing you built, why you switched fields. The AI may retell at
-          most one per document, only where it fits the posting. Nobody else
-          has your stories; that is what stops a letter sounding robotic.</div>
-        <textarea id="w-stories" rows="5"
-          placeholder="e.g. On the HiL bench, a camera test kept failing only on Fridays…">{{ writing.stories }}</textarea>
-        <div class="scope">Use in
-          <select id="w-stories-scope">
-            <option value="cover" {{ 'selected' if writing.stories_scope=='cover' }}>Cover letter only</option>
-            <option value="both" {{ 'selected' if writing.stories_scope=='both' }}>Cover letter and resume</option>
-            <option value="resume" {{ 'selected' if writing.stories_scope=='resume' }}>Resume only</option>
-          </select></div>
-      </div>
-    </div>
-    <div class="row" style="margin-top:18px">
-      <button type="button" class="yes" id="w-save">Save writing style</button>
-      <span id="w-saved" class="small"></span>
-      <span class="muted small">Applies to the next tailor / regenerate — no restart.</span>
+      {{ own_text('w-prompt', 'Your system prompt',
+                  'Standing instructions in your own words, e.g. “Short sentences. '
+                  'Never say passionate. Mention I am based in Chemnitz and open to '
+                  'relocation.”', 3, 'Leave empty to use the built-in human tone.',
+                  writing.system_prompt, writing.system_prompt_scope, 'both') }}
+      {{ own_text('w-stories', 'Your stories',
+                  'Real anecdotes in your own words — a bug you hunted, a thing you '
+                  'built, why you switched fields. The AI may retell at most one per '
+                  'document, only where it fits the posting. Nobody else has your '
+                  'stories; that is what stops a letter sounding robotic.', 5,
+                  'e.g. On the HiL bench, a camera test kept failing only on Fridays…',
+                  writing.stories, writing.stories_scope, 'cover') }}
     </div>
   </section>
 
   <!-- Model + review -->
-  <section class="section" id="model">
+  <section class="section" tabindex="-1" id="model">
     <h2>AI model</h2>
     <p class="desc">Which model scores and tailors, and how strict the
       review queue is.</p>
@@ -171,45 +345,83 @@
       {% endfor %}
     </div>
     <div class="fields">
-      {% for group, settings in groups if group in ('Model', 'Review') %}
-        {% for s in settings %}{{ render_field(s) }}{% endfor %}
-      {% endfor %}
+      {% for s in groups['Model'] + groups['Review'] %}{{ render_field(s) }}{% endfor %}
     </div>
   </section>
 
   <!-- Job search sources -->
-  <section class="section" id="search">
+  <section class="section" tabindex="-1" id="search">
     <h2>Job search</h2>
     <p class="desc">Where jobs come from. Keep search terms short — one or two
       words — and let the fit scorer do the judging. Probe shows how many
-      jobs a term really matches.</p>
-    {% for group, settings in groups if group not in ('Model', 'Review', 'Filters') %}
-      <h3 style="margin:22px 0 12px">{{ group }}</h3>
-      <div class="fields">
-        {% for s in settings %}{{ render_field(s) }}{% endfor %}
-      </div>
-    {% endfor %}
-  </section>
-
-  <!-- Simple filters -->
-  <section class="section" id="filters">
-    <h2>Filters</h2>
-    <p class="desc">Simple rules applied before any AI call — every job they
-      reject is money saved. Leave a filter empty to skip it.</p>
-    <div class="fields">
-      {% for group, settings in groups if group == 'Filters' %}
-        {% for s in settings %}{{ render_field(s) }}{% endfor %}
+      jobs a term really matches. Switch a source off to skip it: what
+      you entered is kept.</p>
+    <nav class="jump small-jump" aria-label="Job sources">
+      {% for src in sources %}<a href="#source-{{ src.slug }}" data-source="{{ src.slug }}"
+        >{{ src.group }} <span class="at"></span></a>
+      {% endfor %}
+    </nav>
+    <div class="sources">
+      {% for src in sources %}
+      <section class="source {{ 'wide' if src.wide }}" id="source-{{ src.slug }}"
+               aria-labelledby="source-{{ src.slug }}-name">
+        <header>
+          <div class="name">
+            <h3><button type="button" class="toggle" id="source-{{ src.slug }}-name"
+              aria-expanded="{{ 'true' if status[src.slug].configured else 'false' }}"
+              aria-controls="source-{{ src.slug }}-fields">{{ src.group }}</button></h3>
+            <div class="right">
+              <div class="state" data-source="{{ src.slug }}" role="status">
+                <span class="why"></span><span class="pill"></span></div>
+              <label class="field switch" data-key="{{ src.switch }}" data-kind="bool">
+                <input type="checkbox" role="switch" id="f-{{ src.switch }}"
+                       aria-label="Use {{ src.group }}"></label>
+            </div>
+          </div>
+          <p>{{ src.description }}</p>
+        </header>
+        <div class="fields" id="source-{{ src.slug }}-fields"
+             {% if not status[src.slug].configured %}hidden{% endif %}>
+          {% for s in groups[src.group] if s.key != src.switch %}
+            {{ render_field(s) }}
+            {% if s.key == 'sources.mcp.token' %}
+            <div class="field wide" id="mcp-test">
+              <div class="row">
+                <button type="button" id="mcp-test-go">Test connection</button>
+                <span class="muted small">Lists the server's tools. Calls
+                  none of them, so it costs nothing.</span>
+                <a class="small" id="mcp-docs" target="_blank" rel="noopener"
+                   hidden></a>
+              </div>
+              <div class="note" id="mcp-test-out" role="status"></div>
+              <ul class="tools" id="mcp-tools" aria-label="Tools on this server" hidden></ul>
+            </div>
+            {% endif %}
+          {% endfor %}
+        </div>
+      </section>
       {% endfor %}
     </div>
   </section>
 
-  <div class="savebar">
-    <button class="yes" id="save">Save settings</button>
-    <button id="revert">Undo changes</button>
-    <span id="saved"></span>
-    <span class="muted small" style="margin-left:auto">
-      Model and search changes apply after restarting the dashboard.</span>
+  <!-- Simple filters -->
+  <section class="section" tabindex="-1" id="filters">
+    <h2>Filters</h2>
+    <p class="desc">Simple rules applied before any AI call — every job they
+      reject is money saved. Leave a filter empty to skip it.</p>
+    <div class="fields">
+      {% for s in groups['Filters'] %}{{ render_field(s) }}{% endfor %}
+    </div>
+  </section>
+
+  <div class="savebar" id="savebar" hidden>
+    <span id="bar-text"></span>
+    <button type="button" id="revert" aria-label="Undo changes">Undo</button>
+    <button type="button" class="yes" id="save" aria-label="Save changes">Save</button>
   </div>
+  <!-- Announces what the bar says. Apart from it, because a live region that
+       was hidden until the moment it has news is not reliably read out. -->
+  <div class="sr" id="saved" role="status"></div>
 {% endblock %}
 
 {% block script %}
@@ -217,9 +429,11 @@
 (function () {
   "use strict";
 
-  var VALUES = {{ values | tojson }};
-  var current = JSON.parse(JSON.stringify(VALUES));
-  var saved = document.getElementById("saved");
+  var current = {{ values | tojson }};
+  var STATUS = {{ status | tojson }};
+  var BACKEND_ALIASES = {{ backend_aliases | tojson }};
+  var PROVIDERS = {{ mcp_providers | tojson }};
+  function byId(id) { return document.getElementById(id); }
 
   function post(url, body) {
     return fetch(url, {
@@ -227,16 +441,20 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {})
     }).then(function (r) {
-      return r.json().then(function (d) {
-        if (!r.ok) { throw new Error(d.error || ("HTTP " + r.status)); }
-        return d;
-      });
+      return unpack(r);
     });
   }
 
-  function say(text, kind) {
-    saved.textContent = text || "";
-    saved.className = kind || "";
+  function unpack(r) {
+    return r.json().catch(function () { return {}; }).then(function (d) {
+      if (!r.ok) {
+        var error = new Error(d.error || ("The dashboard answered HTTP " + r.status));
+        error.note = d.note;
+        error.field = d.field;
+        throw error;
+      }
+      return d;
+    });
   }
 
   // --- list fields ------------------------------------------------------
@@ -244,15 +462,20 @@
   function termRow(box, value, probeable) {
     var row = document.createElement("div");
     row.className = "term";
+    var owner = box.closest(".field");
+    var label = owner.querySelector(".label").textContent;
 
     var input = document.createElement("input");
     input.type = "text";
     input.value = value || "";
+    input.setAttribute("aria-label", label);
+    input.placeholder = owner.dataset.placeholder || "";
     row.appendChild(input);
 
     var count = document.createElement("span");
     count.className = "count";
-    row.appendChild(count);
+    // Only a probed term has a count to show; elsewhere it is dead width.
+    if (probeable) { count.setAttribute("role", "status"); row.appendChild(count); }
 
     if (probeable) {
       var probe = document.createElement("button");
@@ -266,7 +489,11 @@
     remove.type = "button";
     remove.textContent = "×";
     remove.title = "Remove";
-    remove.addEventListener("click", function () { row.remove(); });
+    remove.setAttribute("aria-label", "Remove from " + label);
+    remove.addEventListener("click", function () {
+      row.remove();
+      owner.querySelector(".add").focus();  // not back to the top of the page
+    });
     row.appendChild(remove);
 
     // A term that changed no longer has a meaningful count against it.
@@ -285,11 +512,13 @@
     if (!term) { return Promise.resolve(); }
     count.textContent = "…";
     count.className = "count";
+    var umkreis = read("sources.arbeitsagentur.umkreis");
+    var maxDays = read("sources.arbeitsagentur.max_days_old");
     return post("/api/probe", {
       query: term,
       where: read("sources.arbeitsagentur.where"),
-      umkreis: read("sources.arbeitsagentur.umkreis"),
-      max_days_old: read("sources.arbeitsagentur.max_days_old"),
+      umkreis: typeof umkreis === "number" ? umkreis : null,
+      max_days_old: typeof maxDays === "number" ? maxDays : null,
       exclude_staffing: read("sources.arbeitsagentur.exclude_staffing")
     }).then(function (d) {
       count.textContent = d.count + " job(s)";
@@ -299,7 +528,7 @@
     }).catch(function (e) {
       count.textContent = "failed";
       count.className = "count none";
-      say(e.message, "bad");
+      note(byId("probe-out"), e.message, "bad");
     });
   }
 
@@ -317,9 +546,27 @@
       ).filter(Boolean);
     }
     if (kind === "choice") { return el.querySelector("select").value; }
+    if (kind === "model") {
+      var picked = el.querySelector("select").value;
+      return picked === CUSTOM ? el.querySelector(".custom-id input").value.trim() : picked;
+    }
+    if (kind === "json") { return el.querySelector("textarea").value.trim(); }
+    if (kind === "secret") {
+      // Saved or not is all the page knows; a new value or an explicit
+      // clear is all it can say.
+      if (el.dataset.clear) { return { clear: true }; }
+      return el.querySelector("input").value.trim() || current[key];
+    }
     var input = el.querySelector("input");
     if (kind === "bool") { return input.checked; }
-    if (kind === "int") { return input.value === "" ? null : Number(input.value); }
+    if (kind === "int") {
+      // A half-typed value like "1e" leaves input.value empty while badInput
+      // is true; report an invalid marker instead of silently clearing it.
+      if (input.validity && input.validity.badInput) { return "\u0000invalid"; }
+      if (input.value === "") { return null; }
+      var trimmed = input.value.trim();
+      return /^[+-]?\d+$/.test(trimmed) ? Number(trimmed) : trimmed;
+    }
     return input.value.trim();
   }
 
@@ -330,7 +577,7 @@
       var kind = el.dataset.kind;
       if (kind === "list") {
         var box = el.querySelector(".terms");
-        box.innerHTML = "";
+        box.textContent = "";
         var probeable = key.indexOf("arbeitsagentur.queries") !== -1;
         (values[key] || []).forEach(function (v) { termRow(box, v, probeable); });
         return;
@@ -350,18 +597,361 @@
         select.value = wanted;
         return;
       }
+      if (kind === "model") { fillModels(el, values[key]); return; }
+      if (kind === "json") { el.querySelector("textarea").value = values[key] || ""; return; }
+      if (kind === "secret") { renderSecret(el, values[key]); return; }
       var input = el.querySelector("input");
       if (kind === "bool") { input.checked = !!values[key]; }
-      else if (kind === "int") { input.value = values[key] === null ? "" : values[key]; }
+      else if (kind === "int") {
+        // Setting "" when value is already "" (badInput like "1e") can be a
+        // no-op in Chromium; bounce through "0" so Undo really clears it.
+        if (values[key] === null && input.validity && input.validity.badInput) {
+          input.value = "0";
+        }
+        input.value = values[key] === null ? "" : values[key];
+      }
       else { input.value = values[key] || ""; }
     });
   }
 
+  // What the form gave back right after it was filled from the file. Edits are
+  // measured against this and not against the file's own values, because an
+  // input may hand a value back differently than it took it.
+  var baseline = {};
+
+  function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+  // Only what was edited here. Sending the rest back would undo an edit made
+  // to config.yaml while this was open.
   function collect() {
     var out = {};
-    Object.keys(VALUES).forEach(function (key) { out[key] = read(key); });
+    Object.keys(current).forEach(function (key) {
+      var value = read(key);
+      if (!same(value, baseline[key])) { out[key] = value; }
+    });
     return out;
   }
+
+  // Set when a connection test showed that the MCP source cannot work as
+  // filled in, however complete it looks in the file.
+  var mcpProblem = "";
+
+  function renderStatus(status) {
+    Object.keys(status).forEach(function (slug) {
+      var el = document.querySelector('.state[data-source="' + slug + '"]');
+      var chip = document.querySelector('.jump a[data-source="' + slug + '"]');
+      if (!el || !chip) { return; }
+      var s = status[slug];
+      var broken = slug === "mcp" && s.configured && mcpProblem;
+      var name = chip.firstChild.textContent.trim();
+      var pill = el.querySelector(".pill");
+      var why = el.querySelector(".why");
+      var label = broken ? "! Check arguments" : s.configured ? "✓ Configured"
+        : s.note === "Switched off" ? "Off" : "Not configured";
+      var reason = broken ? mcpProblem : s.note;
+      // Only when it changed: these are live regions, and this runs as you type.
+      if (pill.textContent === label && why.textContent === reason) { return; }
+      pill.textContent = label;
+      pill.className = "pill" + (broken ? " warn" : s.configured ? " good" : "");
+      why.textContent = reason;
+      chip.className = broken ? "warn" : s.configured ? "on" : "";
+      chip.querySelector(".at").textContent = broken ? "! check"
+        : s.configured ? "✓ " + (s.count || "all")
+        : s.note === "Switched off" ? "· off" : "· not set up";
+      chip.setAttribute("aria-label", name + ": " + label.replace(/^[✓!] /, "") + ", " + reason);
+    });
+  }
+
+  function openCard(card, open) {
+    var toggle = card.querySelector(".toggle");
+    toggle.setAttribute("aria-expanded", String(open));
+    byId(toggle.getAttribute("aria-controls")).hidden = !open;
+  }
+
+  // --- models --------------------------------------------------------------
+
+  var CUSTOM = "\u0000custom";   // not a possible model id
+  var AUTO = "auto";
+  var catalogs = {};             // backend -> last answer from /api/models
+
+  function note(el, text, kind) {
+    el.textContent = text || "";
+    el.className = "note" + (kind ? " " + kind : "");
+  }
+
+  function option(select, value, text) {
+    var o = document.createElement("option");
+    o.value = value;
+    o.textContent = text;
+    select.appendChild(o);
+  }
+
+  function fillModels(el, chosen, customOpen) {
+    var select = el.querySelector("select");
+    var catalog = catalogs[el.dataset.backend];
+    var models = (catalog && catalog.models) || [];
+    select.textContent = "";
+    option(select, AUTO, "Automatic");
+    models.forEach(function (m) {
+      if (m.id === AUTO) { return; }
+      // Some labels already spell the id out.
+      option(select, m.id, !m.label ? m.id
+             : m.label.indexOf(m.id) !== -1 ? m.label : m.label + " (" + m.id + ")");
+    });
+    var known = chosen === AUTO || models.some(function (m) { return m.id === chosen; });
+    if (chosen && !known && !customOpen) {
+      // Only a list that came from the provider can say an id is gone.
+      var fromProvider = catalog && models.length
+        && (catalog.source === "live" || catalog.source === "cache");
+      option(select, chosen, chosen + (fromProvider ? " (no longer listed)" : ""));
+    }
+    option(select, CUSTOM, "Custom id…");
+    var box = el.querySelector(".custom-id");
+    select.value = customOpen ? CUSTOM : (chosen || AUTO);
+    box.hidden = !customOpen;
+    if (!customOpen) { box.querySelector("input").value = ""; }
+  }
+
+  function describeModels(el) {
+    var c = catalogs[el.dataset.backend];
+    var out = el.querySelector(".note");
+    var n = (c.models || []).length;
+    var text = {
+      live: "List loaded from the provider just now: " + n + " model" + (n === 1 ? "" : "s") + ".",
+      cache: "List from the provider, loaded earlier: " + n + " model" + (n === 1 ? "" : "s") + ".",
+      aliases: "The provider's list could not be loaded, so this is only a "
+        + "short stand-in."
+    }[c.source] || "The model list could not be loaded.";
+    if (c.error) { text += " " + c.error; }
+    if (!n) { text += " You can still use Automatic or type a custom id."; }
+    note(out, text, c.error ? "bad" : "");
+  }
+
+  function loadModels(el, refresh) {
+    var backend = el.dataset.backend;
+    var button = el.querySelector(".refresh");
+    if (button.disabled) { return; }
+    button.disabled = true;
+    note(el.querySelector(".note"), "Loading the model list…");
+    fetch("/api/models?backend=" + encodeURIComponent(backend) + (refresh ? "&refresh=1" : ""))
+      .then(unpack)
+      .then(function (d) {
+        catalogs[backend] = d;
+        // Whatever is chosen by now stays chosen, saved or not.
+        var custom = el.querySelector("select").value === CUSTOM;
+        fillModels(el, read(el.dataset.key), custom);
+        describeModels(el);
+      })
+      .catch(function (e) {
+        note(el.querySelector(".note"), "The model list could not be loaded. " + e.message, "bad");
+      })
+      .then(function () { button.disabled = false; });
+  }
+
+  function activeModelField() {
+    var backend = read("backend");
+    backend = BACKEND_ALIASES[backend] || backend;
+    var active = null;
+    document.querySelectorAll(".field[data-kind=model]").forEach(function (el) {
+      el.hidden = el.dataset.backend !== backend;
+      if (!el.hidden) { active = el; return; }
+      // An unfinished id in a field nobody can see would block every save.
+      if (!/^[^-\s]\S*$/.test(read(el.dataset.key))) {
+        fillModels(el, current[el.dataset.key]);
+      }
+    });
+    return active;
+  }
+
+  var modelsWanted = false;   // set once the section has been on screen
+  function showModels() {
+    var el = activeModelField();
+    if (el && modelsWanted && !catalogs[el.dataset.backend]) { loadModels(el, false); }
+  }
+
+  document.querySelectorAll(".field[data-kind=model]").forEach(function (el) {
+    var select = el.querySelector("select");
+    select.addEventListener("change", function () {
+      var box = el.querySelector(".custom-id");
+      box.hidden = select.value !== CUSTOM;
+      if (!box.hidden) { box.querySelector("input").focus(); }
+    });
+    el.querySelector(".refresh").addEventListener("click", function () { loadModels(el, true); });
+  });
+  field("backend").querySelector("select").addEventListener("change", showModels);
+
+  // --- the MCP source --------------------------------------------------------
+
+  function mcp(name) { return "sources.mcp." + name; }
+  function mcpInput(name) { return field(mcp(name)).querySelector("input,select,textarea"); }
+  var mcpTools = byId("mcp-tools");
+  var mcpOut = byId("mcp-test-out");
+  var mcpGo = byId("mcp-test-go");
+
+  function renderSecret(el, saved) {
+    delete el.dataset.clear;
+    var input = el.querySelector("input");
+    input.value = "";
+    input.disabled = false;
+    input.placeholder = saved ? "Leave empty to keep the saved token" : "";
+    var button = el.querySelector(".clear");
+    button.hidden = !saved;
+    button.textContent = "Clear";
+    secretNote(el, saved);
+  }
+
+  function secretNote(el, saved) {
+    var provider = PROVIDERS[read(mcp("provider"))] || {};
+    note(el.querySelector(".note"), saved ? "A token is saved."
+      : "No token is saved." + (provider.env
+          ? " The " + provider.env + " environment variable works too." : ""));
+  }
+
+  field(mcp("token")).querySelector(".clear").addEventListener("click", function () {
+    var el = field(mcp("token"));
+    if (el.dataset.clear) { renderSecret(el, true); return; }
+    el.dataset.clear = "1";
+    el.querySelector("input").value = "";
+    el.querySelector("input").disabled = true;
+    this.textContent = "Keep it";
+    note(el.querySelector(".note"), "The token will be removed when you save. "
+         + "config.yaml.bak keeps the previous version until the save after that.");
+  });
+
+  function providerHints() {
+    var p = PROVIDERS[read(mcp("provider"))] || {};
+    mcpInput("url").placeholder = p.url || "https://";
+    mcpInput("tool").placeholder = p.tool || "";
+    var docs = byId("mcp-docs");
+    docs.hidden = !p.docs;
+    docs.href = p.docs || "#";
+    docs.textContent = p.label + " documentation";
+    var el = field(mcp("token"));
+    if (!el.dataset.clear) { secretNote(el, current[mcp("token")]); }
+  }
+
+  // What the last finished test found, for as long as the form still names
+  // the server it was about. Null: nothing is known, so nothing is claimed.
+  var mcpFound = null;
+  var mcpRun = 0;
+
+  // The answer to a test is about the server it was sent to. Once the form
+  // names another one, neither its tools nor a late answer belong here.
+  function forgetTest() {
+    mcpRun += 1;
+    mcpGo.disabled = false;
+    showTools(null);
+    note(mcpOut, "");
+  }
+  mcpInput("url").addEventListener("input", forgetTest);
+
+  var lastProvider;
+  mcpInput("provider").addEventListener("change", function () {
+    var before = PROVIDERS[lastProvider] || {};
+    lastProvider = read(mcp("provider"));
+    var after = PROVIDERS[lastProvider] || {};
+    // Replace only what is empty or was itself a default. The address stays
+    // empty when it can: empty means the provider's own, wherever it moves.
+    ["url", "tool", "arguments"].forEach(function (name) {
+      var input = mcpInput(name);
+      var value = input.value.trim();
+      if (value && value !== before[name]) { return; }
+      input.value = name === "url" ? "" : (after[name] || "");
+    });
+    forgetTest();
+    providerHints();
+    checkArguments();
+  });
+
+  // Hold the arguments against what the chosen tool asks for.
+  function checkArguments() {
+    var p = PROVIDERS[read(mcp("provider"))] || {};
+    var tool = read(mcp("tool")) || p.tool;
+    // A provider's default arguments fit its default tool and no other.
+    var usual = tool === p.tool ? p.arguments : PROVIDERS.custom && PROVIDERS.custom.arguments;
+    mcpInput("arguments").placeholder = usual || '{"url": "{target}"}';
+
+    var text = read(mcp("arguments")) || usual || "{}";
+    var problem = "", given = null;
+    try { given = JSON.parse(text); } catch (e) { /* reported below */ }
+    if (!given || typeof given !== "object" || Array.isArray(given)) {
+      problem = "This is not a JSON object.";
+    } else if (mcpFound && tool) {
+      var match = mcpFound.filter(function (t) { return t.name === tool; })[0];
+      var missing = match ? match.required.filter(function (name) {
+        return !Object.prototype.hasOwnProperty.call(given, name);
+      }) : [];
+      if (!match) { problem = "This server has no tool called " + tool + "."; }
+      else if (missing.length) { problem = "Missing: " + missing.join(", "); }
+    }
+    note(byId("n-sources.mcp.arguments"), problem, problem ? "warn" : "");
+    mcpProblem = problem;
+    renderStatus(STATUS);
+  }
+  mcpInput("arguments").addEventListener("input", checkArguments);
+
+  // Names and descriptions come from the server being tested, so they go in
+  // as text and never as markup.
+  function showTools(tools) {
+    mcpFound = tools;
+    mcpTools.textContent = "";
+    mcpTools.hidden = !tools || !tools.length;
+    (tools || []).forEach(function (tool) {
+      var item = document.createElement("li");
+      var button = document.createElement("button");
+      button.type = "button";
+      button.dataset.tool = tool.name;
+      button.setAttribute("aria-pressed", String(tool.name === read(mcp("tool"))));
+      var name = document.createElement("b");
+      name.textContent = tool.name;
+      button.appendChild(name);
+      [tool.description, tool.required.length ? "Needs: " + tool.required.join(", ") : ""]
+        .filter(Boolean).forEach(function (text) {
+          var line = document.createElement("span");
+          line.textContent = text;
+          button.appendChild(line);
+        });
+      button.addEventListener("click", function () {
+        mcpInput("tool").value = tool.name;
+        pressTools();
+        note(mcpOut, "Tool set to " + tool.name + ".", "good");
+      });
+      item.appendChild(button);
+      mcpTools.appendChild(item);
+    });
+  }
+
+  function pressTools() {
+    mcpTools.querySelectorAll("button").forEach(function (b) {
+      b.setAttribute("aria-pressed", String(b.dataset.tool === read(mcp("tool"))));
+    });
+    checkArguments();
+  }
+  mcpInput("tool").addEventListener("input", pressTools);
+
+  mcpGo.addEventListener("click", function () {
+    var token = field(mcp("token"));
+    forgetTest();
+    var run = mcpRun;
+    mcpGo.disabled = true;
+    note(mcpOut, "Connecting…");
+    post("/api/mcp/test", {
+      provider: read(mcp("provider")),
+      url: read(mcp("url")),
+      token: token.querySelector("input").value.trim(),
+      clear_token: !!token.dataset.clear
+    }).then(function (d) {
+      if (run !== mcpRun) { return; }
+      showTools(d.tools);
+      checkArguments();
+      note(mcpOut, "Connected. " + (d.tools.length
+        ? d.tools.length + " tool" + (d.tools.length === 1 ? "" : "s") + " found. Choose one to use it."
+        : "The server offers no tools.") + (d.note ? " " + d.note : ""), "good");
+    }).catch(function (e) {
+      if (run !== mcpRun) { return; }
+      note(mcpOut, "Could not connect: " + e.message + (e.note ? " " + e.note : ""), "bad");
+    }).then(function () { if (run === mcpRun) { mcpGo.disabled = false; } });
+  });
 
   // --- wiring ------------------------------------------------------------
 
@@ -375,58 +965,317 @@
     if (all) {
       all.addEventListener("click", function () {
         all.disabled = true;
-        say("Probing…");
+        note(byId("probe-out"), "Probing…");
         var rows = Array.prototype.slice.call(el.querySelectorAll(".term"));
         // One at a time: the endpoint answers 429 to bursts.
         rows.reduce(function (chain, row) {
           return chain.then(function () { return probeRow(row); });
         }, Promise.resolve()).then(function () {
           all.disabled = false;
-          say("Probed " + rows.length + " term(s)", "ok");
+          var failed = el.querySelectorAll(".count.none").length
+            && rows.some(function (r) { return r.querySelector(".count").textContent === "failed"; });
+          if (!failed) {
+            note(byId("probe-out"), "Probed " + rows.length + " term" + (rows.length === 1 ? "" : "s") + ".");
+          }
         });
       });
     }
     el.querySelectorAll(".chip").forEach(function (chip) {
       chip.addEventListener("click", function () {
-        var row = termRow(el.querySelector(".terms"), chip.textContent.trim(), true);
-        probeRow(row);
+        var term = chip.dataset.term;
+        if (read(el.dataset.key).indexOf(term) !== -1) {
+          note(byId("probe-out"), term + " is already in the list.");
+          return;
+        }
+        probeRow(termRow(el.querySelector(".terms"), term, true));
       });
     });
   });
 
-  document.getElementById("save").addEventListener("click", function () {
-    say("Saving…");
-    post("/api/settings", { values: collect() })
-      .then(function (d) {
-        current = d.values;
-        render(current);
-        if (!d.changed.length) { say("Nothing changed", ""); return; }
-        say("Saved " + d.changed.length + " change(s) — restart the dashboard "
-            + "for them to take effect", "ok");
-      })
-      .catch(function (e) { say(e.message, "bad"); });
+  document.querySelectorAll(".source").forEach(function (card) {
+    card.querySelector(".toggle").addEventListener("click", function () {
+      openCard(card, this.getAttribute("aria-expanded") !== "true");
+    });
   });
 
-  document.getElementById("revert").addEventListener("click", function () {
+  // A link to a closed card opens it. On click as well as on a changed
+  // address: following the same link twice changes nothing.
+  function openLinked(hash) {
+    var card = /^#source-[a-z]+$/.test(hash) && document.querySelector(hash);
+    if (card) { openCard(card, true); }
+  }
+  document.querySelectorAll('.jump a[data-source]').forEach(function (a) {
+    a.addEventListener("click", function () { openLinked(a.getAttribute("href")); });
+  });
+  window.addEventListener("hashchange", function () { openLinked(location.hash); });
+
+  function clearInvalid() {
+    document.querySelectorAll(".field .bad").forEach(function (el) {
+      el.classList.remove("bad");
+    });
+  }
+
+  // Put `current` on the page, then everything that depends on it.
+  function refresh() {
+    clearInvalid();
     render(current);
-    say("Reverted to what is on disk", "");
+    lastProvider = read(mcp("provider"));
+    providerHints();
+    pressTools();
+    showModels();
+    Object.keys(current).forEach(function (key) { baseline[key] = read(key); });
+  }
+
+  renderStatus(STATUS);
+  refresh();
+  if (/^#source-/.test(location.hash)) {
+    openLinked(location.hash);
+    byId(location.hash.slice(1)).scrollIntoView();
+  }
+
+  // Asking for models can start a CLI, so wait until someone is looking.
+  if ("IntersectionObserver" in window) {
+    var watcher = new IntersectionObserver(function (entries) {
+      if (!entries.some(function (e) { return e.isIntersecting; })) { return; }
+      watcher.disconnect();
+      modelsWanted = true;
+      showModels();
+    }, { rootMargin: "200px" });
+    watcher.observe(byId("model"));
+  } else {
+    modelsWanted = true;
+    showModels();
+  }
+
+  // --- writing style ---------------------------------------------------------
+
+  function checked(name) {
+    return document.querySelector('input[name="' + name + '"]:checked').value;
+  }
+  function check(name, value) {
+    var input = document.querySelector('input[name="' + name + '"][value="' + value + '"]');
+    if (input) { input.checked = true; }
+  }
+
+  // A text in use says where it applies; one that is not has scope "none" in
+  // the file, which leaves no room for where it applied before. The browser
+  // remembers that, so switching it back on does not widen it.
+  function scopeOf(id) { return checked(id + "-use") === "no" ? "none" : byId(id + "-scope").value; }
+  function remember(id, value) {
+    try {
+      if (value === undefined) { return localStorage.getItem("jobpipe." + id + "-scope"); }
+      localStorage.setItem("jobpipe." + id + "-scope", value);
+    } catch (e) { /* storage switched off: the usual scope will do */ }
+    return null;
+  }
+
+  function readWriting() {
+    return {
+      tone: checked("w-tone"),
+      custom_tone: byId("w-custom").value,
+      system_prompt: byId("w-prompt").value,
+      system_prompt_scope: scopeOf("w-prompt"),
+      stories: byId("w-stories").value,
+      stories_scope: scopeOf("w-stories")
+    };
+  }
+
+  function showWriting() {
+    var tone = document.querySelector('input[name="w-tone"]:checked');
+    if (byId("w-tone-about").textContent !== tone.dataset.about) {
+      byId("w-tone-about").textContent = tone.dataset.about;
+    }
+    byId("w-custom-field").hidden = tone.value !== "custom";
+    ["w-prompt", "w-stories"].forEach(function (id) {
+      var off = scopeOf(id) === "none";
+      byId(id).classList.toggle("unused", off);
+      byId(id + "-field").querySelector(".scope-pick").hidden = off;
+      byId(id + "-note").textContent = off ? "Your text is kept, but not sent to the AI." : "";
+    });
+  }
+
+  function renderWriting(w) {
+    check("w-tone", w.tone);
+    byId("w-custom").value = w.custom_tone;
+    [["w-prompt", w.system_prompt, w.system_prompt_scope],
+     ["w-stories", w.stories, w.stories_scope]].forEach(function (t) {
+      var select = byId(t[0] + "-scope");
+      byId(t[0]).value = t[1];
+      check(t[0] + "-use", t[2] === "none" ? "no" : "yes");
+      select.value = t[2] === "none" ? remember(t[0]) || select.dataset.usual : t[2];
+      if (!select.value) { select.value = select.dataset.usual; }
+    });
+    showWriting();
+  }
+
+  byId("writing").addEventListener("change", showWriting);
+  renderWriting({{ writing_values | tojson }});
+  var writingBaseline = readWriting();
+
+
+  // --- one save for the whole page --------------------------------------------
+
+  var bar = byId("savebar"), barText = byId("bar-text"), spoken = byId("saved");
+  var lastEdited = null, hideTimer = 0, saving = false;
+
+  // The places on the page with something unsaved in them, by name.
+  function unsaved(values) {
+    var names = same(readWriting(), writingBaseline) ? [] : ["Writing style"];
+    Object.keys(values).forEach(function (key) {
+      var el = field(key), card = el.closest(".source");
+      var name = card ? card.querySelector(".toggle").textContent
+                      : el.closest(".section").querySelector("h2").textContent;
+      if (names.indexOf(name) === -1) { names.push(name); }
+    });
+    return names;
+  }
+
+  function showBar(text, kind, buttons, extraOk) {
+    clearTimeout(hideTimer);
+    bar.hidden = false;
+    barText.textContent = "";
+    if (extraOk) {
+      barText.appendChild(document.createTextNode(text + " "));
+      var okSpan = document.createElement("span");
+      okSpan.className = "ok";
+      okSpan.textContent = extraOk;
+      barText.appendChild(okSpan);
+    } else {
+      barText.textContent = text;
+    }
+    barText.className = kind || "";
+    barText.title = kind ? "" : text;
+    byId("save").hidden = byId("revert").hidden = !buttons;
+  }
+
+  // The form as it was when the bar last spoke. Until that changes, what it
+  // says stands: a click elsewhere must not wipe an error being read.
+  var lastSeen = "";
+  function formState(values) { return JSON.stringify([readWriting(), values]); }
+
+  function updateBar() {
+    var values = collect();
+    if (saving || formState(values) === lastSeen) { return; }
+    lastSeen = formState(values);
+    var names = unsaved(values);
+    if (!names.length) {
+      clearTimeout(hideTimer);
+      bar.hidden = true;
+      spoken.textContent = "";
+      return;
+    }
+    var text = "Unsaved: " + names.join(", ");
+    if (!bar.hidden && !barText.className && barText.textContent === text) { return; }
+    showBar(text, "", true);
+    spoken.textContent = text;
+  }
+
+  // Say how it went, and go away again if there is nothing left to do.
+  function report(text, kind, leftover, extraOk) {
+    lastSeen = formState(collect());
+    showBar(text, kind, leftover, extraOk);
+    spoken.textContent = extraOk ? text + " " + extraOk : text;
+    if (!leftover) {
+      hideTimer = setTimeout(function () { bar.hidden = true; }, 8000);
+    }
+  }
+
+  function sentence(text) { return text.replace(/[.\s]*$/, "."); }
+
+  function remain() {
+    // The button that was just used is gone; stay where the work was.
+    var place = lastEdited && lastEdited.isConnected && lastEdited.closest(".section");
+    if (place) { place.focus({ preventScroll: true }); }
+  }
+
+  lastSeen = formState(collect());
+  ["input", "change", "click"].forEach(function (type) {
+    document.querySelector("main").addEventListener(type, function (e) {
+      if (bar.contains(e.target)) { return; }
+      if (type !== "click" && e.target.classList) { e.target.classList.remove("bad"); }
+      lastEdited = e.target.closest(".section") || lastEdited;
+      updateBar();
+    });
   });
 
-  render(current);
+  // Two files, so two requests, and either can fail on its own. Each result
+  // is kept: what was saved stays saved, and only the rest stays unsaved.
+  function attempt(request) {
+    return request.then(function (d) { return { done: d }; },
+                        function (e) { return { error: e }; });
+  }
 
-  document.getElementById("w-save").addEventListener("click", function () {
-    var out = document.getElementById("w-saved");
-    out.textContent = "Saving…";
-    post("/api/writing", {
-      tone: document.getElementById("w-tone").value,
-      system_prompt: document.getElementById("w-prompt").value,
-      system_prompt_scope: document.getElementById("w-prompt-scope").value,
-      stories: document.getElementById("w-stories").value,
-      stories_scope: document.getElementById("w-stories-scope").value
-    }).then(function () {
-      out.textContent = "Saved — next generated letter/resume follows it.";
-      out.className = "ok";
-    }).catch(function (e) { out.textContent = e.message; out.className = "bad"; });
+  byId("save").addEventListener("click", function () {
+    if (saving) { return; }
+    var writing = readWriting(), values = collect();
+    var hasWriting = !same(writing, writingBaseline);
+    var hasValues = Object.keys(values).length > 0;
+    saving = true;
+    clearInvalid();
+    showBar("Saving…", "", true);
+    byId("save").disabled = byId("revert").disabled = true;
+    document.querySelectorAll(".section").forEach(function (el) { el.inert = true; });
+
+    var nothing = Promise.resolve({});
+    Promise.all([
+      hasWriting ? attempt(post("/api/writing", writing)) : nothing,
+      hasValues ? attempt(post("/api/settings", { values: values })) : nothing
+    ]).then(function (results) {
+      saving = false;
+      byId("save").disabled = byId("revert").disabled = false;
+      document.querySelectorAll(".section").forEach(function (el) { el.inert = false; });
+
+      var good = [], bad = [];
+      if (results[0].done) {
+        writingBaseline = writing;
+        ["w-prompt", "w-stories"].forEach(function (id) {
+          if (scopeOf(id) !== "none") { remember(id, scopeOf(id)); }
+        });
+        good.push("Writing style saved.");
+      } else if (results[0].error) {
+        bad.push("Writing style not saved: " + sentence(results[0].error.message));
+      }
+      if (results[1].done) {
+        current = results[1].done.values;
+        STATUS = results[1].done.status;
+        refresh();
+        renderStatus(STATUS);
+        // Ingest is a process of its own and reads the file again; the rest
+        // is also used by the dashboard, which read it when it started.
+        var atIngest = results[1].done.changed.every(function (key) {
+          return /^(sources|filters)\./.test(key);
+        });
+        good.push((hasWriting ? "Settings saved, " : "Saved. ") + (atIngest
+          ? (hasWriting ? "the" : "The") + " next Ingest uses them."
+          : (hasWriting ? "restart" : "Restart") + " the dashboard to apply them."));
+      } else if (results[1].error) {
+        bad.push("Settings not saved: " + sentence(results[1].error.message));
+      }
+      if (bad.length && good.length) {
+        report(bad.join(" "), "bad", true, good.join(" "));
+      } else {
+        report(bad.concat(good).join(" "), bad.length ? "bad" : "ok", bad.length > 0);
+      }
+      var at = results[1].error && results[1].error.field && field(results[1].error.field);
+      if (at) { reveal(at); } else if (!bad.length) { remain(); }
+    });
+  });
+
+  // Take the user to the field a refusal is about, opening its card.
+  function reveal(el) {
+    var card = el.closest(".source");
+    if (card) { openCard(card, true); }
+    var input = el.querySelector(".custom-id:not([hidden]) input")
+      || el.querySelector("input:not(:disabled),select,textarea,button");
+    if (input) { input.classList.add("bad"); input.focus(); }
+    el.scrollIntoView({ block: "center" });
+  }
+
+  byId("revert").addEventListener("click", function () {
+    refresh();
+    renderWriting(writingBaseline);
+    report("Changes undone.", "ok", false);
+    remain();
   });
 })();
 </script>

@@ -163,6 +163,38 @@ def test_writing_settings_api(client, config):
     assert loaded.tone == "confident" and loaded.stories == "My story."
 
 
+def test_a_custom_tone_and_unused_text_are_saved(client, config):
+    """"Don't use" must not cost you what you wrote."""
+    response = client.post("/api/writing", json={
+        "tone": "custom", "custom_tone": "Dry and factual.",
+        "system_prompt": "No clichés.", "system_prompt_scope": "none",
+        "stories": "My story.", "stories_scope": "none"})
+    assert response.status_code == 200
+    loaded = writing.load(config.writing_path)
+    assert loaded.tone == "custom" and loaded.custom_tone == "Dry and factual."
+    assert loaded.system_prompt == "No clichés."
+    assert loaded.system_prompt_scope == loaded.stories_scope == "none"
+
+
+def test_the_settings_page_offers_every_tone_and_scope(client, config):
+    (open(config.path, "w")).close()
+    writing.save(config.writing_path, writing.WritingSettings(
+        tone="custom", custom_tone="Dry </textarea><b>", stories="S", stories_scope="none"))
+    page = client.get("/settings").get_data(as_text=True)
+    tones = page.split('id="w-tone"')[1].split("</fieldset>")[0]
+    for tone in writing.TONES:
+        assert f'value="{tone}"' in tones and f">{tone.capitalize()}</label>" in tones
+    assert tones.count("checked") == 1
+    assert "checked" in tones.split('value="custom"')[1].split("</label>")[0]
+    for text, used in (("w-prompt", "yes"), ("w-stories", "no")):
+        use = page.split(f'id="{text}-field"')[1].split("</fieldset>")[0]
+        assert ">Don't use</label>" in use
+        assert "checked" in use.split(f'value="{used}"')[1].split("</label>")[0]
+        options = page.split(f'<select id="{text}-scope"')[1].split("</select>")[0]
+        assert [v in options for v in ("both", "cover", "resume")] == [True] * 3
+    assert "Dry &lt;/textarea&gt;" in page
+
+
 def test_cover_letter_editor_save_and_regenerate(client, config, monkeypatch):
     onboarding.save_resume(config, RESUME)
     conn = db.connect(config.db_path)
@@ -206,3 +238,87 @@ def test_upload_parse_endpoint(client, monkeypatch):
                            content_type="multipart/form-data")
     assert response.status_code == 200
     assert response.get_json()["resume"]["basics"]["name"] == "Ada Lovelace"
+
+
+def test_writing_save_is_atomic_keeps_permissions_and_cleans_temp_on_failure(
+    tmp_path, monkeypatch
+):
+    import os
+    import stat
+
+    path = tmp_path / "writing.json"
+    writing.save(path, writing.WritingSettings(tone="warm"))
+    path.chmod(0o640)
+    writing.save(path, writing.WritingSettings(tone="concise"))
+    assert stat.S_IMODE(path.stat().st_mode) == 0o640
+    assert writing.load(path).tone == "concise"
+
+    before = path.read_text(encoding="utf-8")
+    monkeypatch.setattr(os, "replace", lambda s, d: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        writing.save(path, writing.WritingSettings(tone="confident"))
+    assert path.read_text(encoding="utf-8") == before
+    assert [p.name for p in tmp_path.iterdir()] == ["writing.json"]
+
+
+def test_writing_load_backs_up_unparseable_and_unreadable_files(tmp_path):
+    import os
+    import stat
+
+    path = tmp_path / "writing.json"
+    path.write_text("{corrupt", encoding="utf-8")
+    path.chmod(0o600)
+
+    loaded = writing.load(path)
+    assert loaded == writing.WritingSettings()
+    backup = tmp_path / "writing.json.bak"
+    assert backup.is_file()
+    assert backup.read_text(encoding="utf-8") == "{corrupt"
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+
+    # Next save writes valid JSON without destroying the backup of the broken file.
+    writing.save(path, writing.WritingSettings(tone="warm"))
+    assert writing.load(path).tone == "warm"
+    assert backup.read_text(encoding="utf-8") == "{corrupt"
+
+    # Unreadable file (when not root) is moved aside to .bak rather than lost.
+    if os.geteuid() != 0:
+        unreadable = tmp_path / "locked.json"
+        unreadable.write_text('{"tone": "warm"}', encoding="utf-8")
+        unreadable.chmod(0o000)
+        try:
+            assert writing.load(unreadable) == writing.WritingSettings()
+            locked_bak = tmp_path / "locked.json.bak"
+            assert locked_bak.exists()
+            locked_bak.chmod(0o600)
+            assert locked_bak.read_text(encoding="utf-8") == '{"tone": "warm"}'
+        finally:
+            for p in (unreadable, tmp_path / "locked.json.bak"):
+                if p.exists():
+                    p.chmod(0o600)
+
+
+def test_onboarding_save_is_atomic_keeps_permissions_and_cleans_temp_on_failure(
+    config, monkeypatch
+):
+    import os
+    import stat
+    from pathlib import Path
+
+    onboarding.save_resume(config, RESUME)
+    resume_path = Path(config.resume_path)
+    profile_path = Path(config.profile_path)
+    resume_path.chmod(0o640)
+    profile_path.chmod(0o600)
+
+    onboarding.save_resume(config, RESUME)
+    assert stat.S_IMODE(resume_path.stat().st_mode) == 0o640
+    assert stat.S_IMODE(resume_path.with_suffix(".json.bak").stat().st_mode) == 0o640
+    assert stat.S_IMODE(profile_path.stat().st_mode) == 0o600
+
+    before = resume_path.read_text(encoding="utf-8")
+    monkeypatch.setattr(os, "replace", lambda s, d: (_ for _ in ()).throw(OSError("boom")))
+    with pytest.raises(OSError, match="boom"):
+        onboarding.save_resume(config, RESUME)
+    assert resume_path.read_text(encoding="utf-8") == before
+    assert not list(resume_path.parent.glob("*.tmp"))

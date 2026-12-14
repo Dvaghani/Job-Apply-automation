@@ -4,6 +4,7 @@ import sqlite3
 import pytest
 
 from jobpipe import db, tailor
+from jobpipe import resume as resume_mod
 from jobpipe.resume import load
 from jobpipe.verify import Finding
 
@@ -575,3 +576,174 @@ def test_a_resume_that_fits_keeps_the_reference_spacing(tmp_path, master, monkey
     monkeypatch.setattr(tailor, "write_latex_pdf", fake_compile)
     tailor.write_outputs(tmp_path / "app", master, T(), row(), [])
     assert len(calls) == 1
+
+
+# --- writing tone & prompt separation -------------------------------------
+
+_STYLE_MARKERS = (
+    '"I am writing to apply"',
+    '"I am excited/passionate',
+    "how the candidate found the posting",
+    "Plain, direct, confident sentences",
+    '"dynamic team"',
+    '"hit the ground running"',
+    "no superlatives",
+)
+
+
+class RecordingBackend:
+    def __init__(self):
+        self.calls = []
+
+    def complete(self, system, prompt, schema, max_tokens=None):
+        self.calls.append({
+            "system": system,
+            "prompt": prompt,
+            "schema": schema,
+            "max_tokens": max_tokens,
+        })
+        if schema is tailor.CoverLetterOnly:
+            return tailor.CoverLetterOnly(cover_letter="Dear Hiring Team,\n\nHello.")
+        return tailor.Tailoring(
+            roles=[tailor.TailoredRole(
+                role_index=0,
+                bullets=[tailor.TailoredBullet(source_index=0, text="Built a ledger in Python.")],
+            )],
+            selected_skills=["Python"],
+            cover_letter="Dear Hiring Team,\n\nHello.",
+        )
+
+
+def _assert_fact_and_structure_rules(text: str):
+    assert "THE ONE RULE:" in text
+    assert (
+        "you may only select, reorder and rephrase material that is "
+        "already in the master resume" in text
+    )
+    assert "you may drop a number, never change one" in text
+    assert "Keep every bullet to one or two lines" in text
+    assert "180-250 words, 3-4 short paragraphs" in text
+    assert (
+        "Its facts come from two places only: the master resume, and the "
+        "<cover_letter_brief> if one is given." in text
+    )
+    assert "Never invent praise, awards, values or facts about the company." in text
+    assert "Do not mention gaps or apologise for them." in text
+    assert "salutation" in text
+    assert "sign-off" in text
+
+
+def test_system_contains_only_truth_and_structure_rules():
+    _assert_fact_and_structure_rules(tailor.SYSTEM)
+    for marker in _STYLE_MARKERS:
+        assert marker not in tailor.SYSTEM
+
+
+def test_build_prompt_omits_stray_blank_lines_when_prompt_block_empty(master):
+    from jobpipe.writing import WritingSettings
+
+    none_settings = WritingSettings(tone="none")
+    for cover_letter in (True, False):
+        prompt = tailor.build_prompt(
+            master, row(), cover_letter=cover_letter, writing=none_settings
+        )
+        assert "<writing_instructions>" not in prompt
+        assert "\n\n\n" not in prompt
+        assert "</posting>\n\nTailor the resume to this posting." in prompt
+
+    with_brief = tailor.build_prompt(
+        master, row(), cover_letter=True, brief="Available next month.",
+        writing=none_settings,
+    )
+    assert "<writing_instructions>" not in with_brief
+    assert "\n\n\n" not in with_brief
+    assert "</cover_letter_brief>\n\nTailor the resume to this posting." in with_brief
+
+
+def test_tailor_one_and_regenerate_cover_letter_for_natural_tone(master):
+    from jobpipe import writing
+
+    backend = RecordingBackend()
+    settings = writing.WritingSettings(tone="natural")
+
+    tailor.tailor_one(backend, master, row(), cover_letter=True, writing=settings)
+    tailor.regenerate_cover_letter(backend, master, row(), writing=settings)
+    assert len(backend.calls) == 2
+
+    for call in backend.calls:
+        sent = call["system"] + "\n\n" + call["prompt"]
+        _assert_fact_and_structure_rules(sent)
+        assert f"Tone: {writing.TONES['natural']}" in sent
+        assert writing.DEFAULT_RULES in sent
+        assert writing.COVER_LETTER_RULES in sent
+        for marker in _STYLE_MARKERS:
+            assert marker in sent
+
+    tailor.tailor_one(backend, master, row(), cover_letter=False, writing=settings)
+    resume_sent = backend.calls[-1]["system"] + "\n\n" + backend.calls[-1]["prompt"]
+    _assert_fact_and_structure_rules(resume_sent)
+    assert writing.DEFAULT_RULES in resume_sent
+    assert writing.COVER_LETTER_RULES not in resume_sent
+    assert "I am writing to apply" not in resume_sent
+    assert "how the candidate found the posting" not in resume_sent
+
+
+def test_tailor_one_and_regenerate_cover_letter_for_custom_tone(master):
+    from jobpipe import writing
+
+    backend = RecordingBackend()
+    settings = writing.WritingSettings(
+        tone="custom",
+        custom_tone="Enthusiastic and energetic.",
+    )
+
+    tailor.tailor_one(backend, master, row(), cover_letter=True, writing=settings)
+    tailor.regenerate_cover_letter(backend, master, row(), writing=settings)
+    assert len(backend.calls) == 2
+
+    for call in backend.calls:
+        sent = call["system"] + "\n\n" + call["prompt"]
+        _assert_fact_and_structure_rules(sent)
+        assert "Tone: Enthusiastic and energetic." in sent
+        assert sent.index("Tone: Enthusiastic and energetic.") < sent.index(writing.DEFAULT_RULES)
+        assert "takes priority" in sent
+        assert "never over the rules about facts" in sent
+        assert writing.DEFAULT_RULES in sent
+        assert writing.COVER_LETTER_RULES in sent
+
+
+def test_tailor_one_and_regenerate_cover_letter_for_none_tone(master):
+    from jobpipe import writing
+
+    backend = RecordingBackend()
+    settings = writing.WritingSettings(tone="none")
+
+    tailor.tailor_one(backend, master, row(), cover_letter=True, writing=settings)
+    tailor.tailor_one(backend, master, row(), cover_letter=False, writing=settings)
+    tailor.regenerate_cover_letter(backend, master, row(), writing=settings)
+    assert len(backend.calls) == 3
+
+    for call in backend.calls:
+        sent = call["system"] + "\n\n" + call["prompt"]
+        _assert_fact_and_structure_rules(sent)
+        assert "<writing_instructions>" not in sent
+        assert writing.DEFAULT_RULES not in sent
+        assert writing.COVER_LETTER_RULES not in sent
+        for marker in _STYLE_MARKERS:
+            assert marker not in sent
+        assert "\n\n\n" not in call["prompt"]
+
+
+@pytest.mark.parametrize("company", ["unknown", "unknown (jobs.lever.co/acme)"])
+def test_an_unnamed_employer_is_never_printed_or_named(master, company):
+    html = resume_mod.render_cover_html(master, "Dear Hiring Team,", company, "Engineer")
+    assert "unknown" not in html and '<div class="to">' not in html
+
+    job = {**dict(row()), "company": company}
+    prompt = tailor.build_prompt(master, job, cover_letter=True)
+    assert "Company: not stated" in prompt and company not in prompt
+
+
+def test_a_named_employer_is_still_the_recipient(master):
+    html = resume_mod.render_cover_html(master, "Hi", "Unknown Worlds", "Engineer")
+    assert '<div class="to">Unknown Worlds</div>' in html

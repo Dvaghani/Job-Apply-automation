@@ -23,12 +23,14 @@ import io
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, Field
 
 from . import llm
+from .config import canonical_backend
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_TEXT_CHARS = 60_000
@@ -47,7 +49,7 @@ def detect_backends(config=None) -> list[dict]:
     Detection is presence, not proof: a CLI on PATH may still be signed
     out. The parse call is the real test, and its error says so.
     """
-    current = (getattr(config, "backend", "") or "").lower()
+    current = canonical_backend(config.backend) if getattr(config, "backend", "") else ""
     out = [
         {
             "id": "claude-cli", "label": "Claude (Claude Code CLI)",
@@ -63,15 +65,13 @@ def detect_backends(config=None) -> list[dict]:
         },
         {
             "id": "api", "label": "Claude (Anthropic API)",
-            "available": bool(os.environ.get("ANTHROPIC_API_KEY")),
+            "available": bool(llm.env_key("ANTHROPIC_API_KEY")),
             "detail": "Needs ANTHROPIC_API_KEY and API credits.",
             "fix": "Set ANTHROPIC_API_KEY in the environment.",
         },
         {
             "id": "gemini", "label": "Gemini (Google AI API)",
-            "available": bool(
-                os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-            ),
+            "available": bool(llm.env_key("GEMINI_API_KEY", "GOOGLE_API_KEY")),
             "detail": "Needs GEMINI_API_KEY.",
             "fix": "Set GEMINI_API_KEY in the environment.",
         },
@@ -340,6 +340,33 @@ def _applicant_yaml(resume: dict) -> str:
     )
 
 
+def _atomic_write(
+    path: Path, content: bytes | str, *, mode_from: Path | None = None
+) -> None:
+    if str(path.parent) not in ("", "."):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    tmp = Path(tmp_name)
+    try:
+        try:
+            handle = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        data = content.encode("utf-8") if isinstance(content, str) else content
+        with handle:
+            handle.write(data)
+        source = mode_from if mode_from is not None and mode_from.exists() else path
+        if source.exists():
+            shutil.copymode(source, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def save_resume(config, resume: dict) -> dict:
     """Write resume.json, profile.md and applicant.yaml. Backs up first.
 
@@ -360,22 +387,20 @@ def save_resume(config, resume: dict) -> dict:
     resume_path = Path(config.resume_path)
     if resume_path.exists():
         backup = resume_path.with_suffix(resume_path.suffix + ".bak")
-        shutil.copyfile(resume_path, backup)
+        _atomic_write(backup, resume_path.read_bytes(), mode_from=resume_path)
         written.append(str(backup))
-    resume_path.parent.mkdir(parents=True, exist_ok=True) \
-        if str(resume_path.parent) not in ("", ".") else None
-    resume_path.write_text(
-        json.dumps(resume, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    _atomic_write(
+        resume_path, json.dumps(resume, indent=2, ensure_ascii=False) + "\n"
     )
     written.append(str(resume_path))
 
     profile_path = Path(config.profile_path)
-    profile_path.write_text(_profile_markdown(resume), encoding="utf-8")
+    _atomic_write(profile_path, _profile_markdown(resume))
     written.append(str(profile_path))
 
     applicant_path = Path(config.applicant_path)
     if not applicant_path.exists():
-        applicant_path.write_text(_applicant_yaml(resume), encoding="utf-8")
+        _atomic_write(applicant_path, _applicant_yaml(resume))
         written.append(str(applicant_path))
 
     return {"ok": True, "written": written, "resume": resume}

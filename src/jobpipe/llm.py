@@ -1,12 +1,13 @@
 """Model backends.
 
-Three ways to reach a model, because they bill differently:
+Four ways to reach a model, because they bill differently:
 
 - `api`         the Anthropic API, needs ANTHROPIC_API_KEY and API credits.
 - `claude-cli`  shells out to the Claude Code CLI in headless mode, which
                 runs on a Claude Pro/Max subscription. No API key.
 - `antigravity` shells out to the Antigravity CLI (`agy`) in print mode,
                 which runs Gemini on a signed-in Google account. No API key.
+- `gemini`      the Google AI API, needs GEMINI_API_KEY.
 
 A Claude Pro subscription does *not* include API access — those are
 separate products — so `claude-cli` is the right backend if Pro is what
@@ -16,6 +17,8 @@ fresh process per call, no key, and whatever plan the CLI is signed in to.
 The two CLI backends differ only in how the process is spelled and where
 the reply sits in its JSON envelope, so both build the same prompt and
 share `extract_json`.
+
+Which model each one runs is settled once, in `build`, by `model_catalog`.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 from typing import TypeVar
@@ -38,6 +42,65 @@ DEFAULT_TIMEOUT = 300
 
 class LLMError(RuntimeError):
     pass
+
+
+def env_key(*names: str) -> str:
+    """The first of these environment variables that really holds something.
+
+    Stripped before choosing: a variable set to a space is not a key, and
+    must not hide the good one after it.
+    """
+    for name in names:
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def redact(text: str, secret: str | None) -> str:
+    """`text` without `secret`, for provider messages that may echo a key."""
+    secret = (secret or "").strip()
+    return text.replace(secret, "[key]") if secret else text
+
+
+# How the two CLIs say "no such model". They exit the same way for every
+# failure, so the wording is all there is to go on. Only the model's id may
+# stand between "model" and the verdict, or an unrelated "file not found"
+# later in the message would count.
+_REFUSED_MODEL = re.compile(
+    r"(?:invalid|unknown|unsupported|unrecognized) model\b"
+    r"|issue with the selected model"
+    r"|not_found_error.{0,60}model"
+    r"|\bmodels?[\s:/]+(?:[\"'`(]*[\w./:@\[\]-]+[\"'`)]*[\s:,]+)?"
+    r"(?:(?:is|was|has been|does|could|may)\s+)?"
+    r"(?:not found|not exist|no longer (?:available|supported)|retired)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# A model that is merely busy. Sending the user off to choose another one
+# would be wrong: the same call works a minute later.
+_BUSY = re.compile(
+    r"capacity|overloaded|high demand|temporar|rate.?limit|quota"
+    r"|resource_exhausted|right now|try again later",
+    re.IGNORECASE,
+)
+
+
+def _refused_model(message: str) -> bool:
+    return bool(_REFUSED_MODEL.search(message)) and not _BUSY.search(message)
+
+
+def _model_refused(provider: str, model: str, setting: str, detail: str) -> LLMError:
+    """A retired or mistyped id, said so that the reader knows what to change.
+
+    Providers retire models on their own schedule, so a config that worked
+    for months fails one day with a bare 404.
+    """
+    return LLMError(
+        f"{provider} refused the model {model!r}. It may have been retired or "
+        f"renamed. Choose another one in Settings (`{setting}` in config.yaml).\n"
+        f"  It said: {detail[:300]}"
+    )
 
 
 def _around(text: str, position: int, width: int = 60) -> str:
@@ -121,7 +184,10 @@ class ApiBackend:
 
         self.model = model
         self._anthropic = anthropic
-        self.client = anthropic.Anthropic()
+        # Passed on only when there is one: without it the SDK looks for the
+        # other credentials it knows.
+        key = env_key("ANTHROPIC_API_KEY")
+        self.client = anthropic.Anthropic(**({"api_key": key} if key else {}))
 
     def complete(self, system: str, prompt: str, model_cls: type[T], max_tokens: int = 8000) -> T:
         try:
@@ -132,6 +198,11 @@ class ApiBackend:
                 messages=[{"role": "user", "content": prompt}],
                 output_format=model_cls,
             )
+        except self._anthropic.NotFoundError as exc:
+            # The only thing this request names that can be missing.
+            raise _model_refused(
+                "The Anthropic API", self.model, "model", str(exc)
+            ) from exc
         except self._anthropic.APIError as exc:
             raise LLMError(str(exc)) from exc
         return response.parsed_output
@@ -184,6 +255,8 @@ class ClaudeCliBackend:
             raise LLMError(f"could not run the claude CLI: {exc}") from exc
 
         if completed.returncode != 0:
+            # The message is on stderr, or in the JSON envelope on stdout.
+            self._check_model(f"{completed.stderr or ''}\n{completed.stdout or ''}".strip())
             raise LLMError(
                 f"claude CLI exited {completed.returncode}: "
                 f"{(completed.stderr or completed.stdout)[:300]}"
@@ -195,6 +268,7 @@ class ClaudeCliBackend:
             raise LLMError(f"claude CLI returned non-JSON: {exc}") from exc
 
         if envelope.get("is_error"):
+            self._check_model(str(envelope.get("result") or ""))
             raise LLMError(f"claude CLI reported an error: {envelope.get('result', '')[:300]}")
 
         payload = extract_json(envelope.get("result", ""))
@@ -202,6 +276,10 @@ class ClaudeCliBackend:
             return model_cls.model_validate(payload)
         except ValidationError as exc:
             raise LLMError(f"response did not match the expected shape: {exc}") from exc
+
+    def _check_model(self, message: str | None) -> None:
+        if self.model and _refused_model(message or ""):
+            raise _model_refused("The claude CLI", self.model, "cli_model", message)
 
 
 class AntigravityCliBackend:
@@ -276,6 +354,8 @@ class AntigravityCliBackend:
                     "no output at all. Run `agy` yourself to check it is signed "
                     "in and has room to write ~/.gemini/antigravity-cli"
                 )
+            elif self.model and _refused_model(detail):
+                raise _model_refused("The agy CLI", self.model, "agy_model", detail)
             raise LLMError(f"agy CLI exited {completed.returncode}: {detail[:300]}")
 
         try:
@@ -314,16 +394,15 @@ class AntigravityCliBackend:
         return answer
 
 
-
 class GeminiApiBackend:
     """Google AI (Gemini) API — needs GEMINI_API_KEY (or GOOGLE_API_KEY)."""
 
     name = "gemini"
 
     def __init__(self, model: str, timeout: int = DEFAULT_TIMEOUT):
-        self.model = model or "gemini-2.5-flash"
+        self.model = model
         self.timeout = timeout
-        self.api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        self.api_key = env_key("GEMINI_API_KEY", "GOOGLE_API_KEY")
         if not self.api_key:
             raise LLMError(
                 "GEMINI_API_KEY is not set. Set it, or switch to a CLI "
@@ -355,10 +434,15 @@ class GeminiApiBackend:
                 timeout=self.timeout,
             )
         except requests.RequestException as exc:
-            raise LLMError(f"could not reach the Gemini API: {exc}") from exc
+            raise LLMError(
+                f"could not reach the Gemini API: {redact(str(exc), self.api_key)}"
+            ) from exc
+        detail = redact(response.text, self.api_key) if response.status_code != 200 else ""
+        if response.status_code == 404:
+            raise _model_refused("The Gemini API", self.model, "gemini_model", detail)
         if response.status_code != 200:
             raise LLMError(
-                f"Gemini API returned {response.status_code}: {response.text[:300]}"
+                f"Gemini API returned {response.status_code}: {detail[:300]}"
             )
         try:
             envelope = response.json()
@@ -373,16 +457,28 @@ class GeminiApiBackend:
 
 
 def build(config) -> ApiBackend | ClaudeCliBackend | AntigravityCliBackend | GeminiApiBackend:
-    """Construct the backend named in config."""
-    backend = (getattr(config, "backend", "") or "api").lower()
+    """Construct the backend named in config.
+
+    "auto" becomes a concrete model here, once: a run that scores a hundred
+    jobs must not look the model up a hundred times, nor change model halfway.
+    """
+    # Here rather than at the top: model_catalog needs LLMError from this file.
+    from .config import AUTO, canonical_backend
+    from .model_catalog import resolve
+
+    backend = canonical_backend(getattr(config, "backend", ""))
     if backend == "api":
-        return ApiBackend(config.model)
-    if backend in {"claude-cli", "claude-code", "cli"}:
-        return ClaudeCliBackend(config.cli_model, timeout=config.cli_timeout)
-    if backend in {"antigravity", "antigravity-cli", "agy"}:
-        return AntigravityCliBackend(config.agy_model, timeout=config.agy_timeout)
-    if backend in {"gemini", "gemini-api", "google"}:
-        return GeminiApiBackend(getattr(config, "gemini_model", "gemini-2.5-flash"))
+        return ApiBackend(resolve(backend, config.model))
+    if backend == "claude-cli":
+        return ClaudeCliBackend(
+            resolve(backend, config.cli_model), timeout=config.cli_timeout
+        )
+    if backend == "antigravity":
+        return AntigravityCliBackend(
+            resolve(backend, config.agy_model), timeout=config.agy_timeout
+        )
+    if backend == "gemini":
+        return GeminiApiBackend(resolve(backend, getattr(config, "gemini_model", AUTO)))
     raise LLMError(
         f"unknown backend {backend!r} — use 'api', 'claude-cli', "
         "'antigravity' or 'gemini'"

@@ -12,7 +12,7 @@ ATS databases. The bottleneck worth automating is *finding and judging* the
 right roles, not clicking submit.
 
 ```
-ingest (Bundesagentur/Arbeitnow/GermanTechJobs/ATS feeds/Adzuna)
+ingest (Bundesagentur/Arbeitnow/GermanTechJobs/ATS feeds/Adzuna/MCP)
     → hard filters → LLM fit score
     → review queue (you decide) → tailor resume + cover letter
     → assisted autofill (you submit) → track
@@ -81,6 +81,7 @@ a model, and they bill differently:
 | `claude-cli` | Claude Code installed and signed in | You have **Claude Pro or Max**. Runs on the subscription. |
 | `antigravity` | Antigravity CLI (`agy`) installed and signed in | You want Gemini, on a Google account. No key. |
 | `api` | `ANTHROPIC_API_KEY` + API credits | You have API billing set up. |
+| `gemini` | `GEMINI_API_KEY` | You have a Gemini API key. |
 
 A Claude Pro subscription does **not** include API access — those are
 separate products, billed separately. If Pro is what you have, use
@@ -92,8 +93,8 @@ volume on a large watchlist.
 `antigravity` is the same trade against a different model. It shells out to
 `agy --print=…` and runs on whatever plan the CLI is signed in to, so it also
 needs no key. Reasoning effort is part of the model id rather than a flag
-beside it — `gemini-3.8-flash-high` is the default, and `agy models` lists
-the rest, which includes Gemini Pro and some Claude models too. Reckon on
+beside it. The default leaves the choice to the CLI, and `agy models` lists
+the ids, which include Gemini Pro and some Claude models too. Reckon on
 15–45 seconds a call: `agy` sends a large system prompt of its own ahead of
 ours, so a short prompt is never a short call, and `agy_timeout` is 600 to
 match.
@@ -109,6 +110,21 @@ model sees it.
 
 Switch backends from `/settings` on the dashboard, or in `config.yaml`. The
 change takes effect when the dashboard restarts.
+
+**Models are never hardcoded.** Providers retire model ids on their own
+schedule, so the defaults name none. `auto` is worked out on every run:
+
+| Backend | Setting | `auto` means |
+|---|---|---|
+| `claude-cli` | `cli_model` | the CLI's own default. Without a setting, `sonnet` is used: an alias the CLI keeps pointed at the newest Sonnet. |
+| `antigravity` | `agy_model` | the CLI's own default |
+| `api` | `model` | the newest Opus your key can reach |
+| `gemini` | `gemini_model` | the newest stable Flash your key can reach |
+
+The settings page loads each list from the provider when you look at it, says
+where it came from, and marks a saved id the provider no longer lists. Any id
+can be typed in with **Custom id…**. What you chose stays chosen: the page
+never switches it to another model, listed or not.
 
 `config.yaml`, `profile.md`, `resume.json`, `applicant.yaml` and
 `applications/` are all gitignored — they're personal.
@@ -235,8 +251,11 @@ rescores just that job whether or not the box is ticked.
 
 **Settings.** `/settings` edits the tunable half of `config.yaml` — which
 backend and model run the pipeline, search terms, filters, radius, score
-cut-off — without opening the file. Paths and API credentials are not
-editable from a page, and a credential is never rendered into one. The
+cut-off — without opening the file. Each job source has its own card, which
+says whether it would fetch anything and what is missing if not. Paths are
+not editable from a page, and a credential is never rendered into one. The
+one credential you can enter there, the MCP token, is write-only: the page
+is told whether one is saved, never what it is. The
 backend is on the page because it is a thing you switch rather than set up
 once: it names a CLI that is either installed or not, and naming one reveals
 nothing.
@@ -250,8 +269,9 @@ The file is hand-maintained and its comments are half its documentation, so
 edits round-trip through ruamel rather than a plain dump, and the previous
 version is kept as `config.yaml.bak`. An edit is rendered, loaded to check it
 still parses, and only then swapped in — writing a config that cannot be read
-would break the command that could fix it. A change takes effect when the
-dashboard restarts, and the page says so.
+would break the command that could fix it. Job sources
+and filters apply to the next ingest. Other changes take effect when the
+dashboard restarts, and the page says which is the case.
 
 It runs commands. It does not make decisions — approving a job is still a
 click you make on the review page, and **Open & fill form** still stops at
@@ -383,6 +403,43 @@ best European reach of the four but is still thin. Employers in those markets
 mostly run SAP SuccessFactors, Workday, Softgarden or their own portals, none
 of which publish an open feed. If you're job-hunting outside US tech, **Adzuna
 with the right `country` is your primary source**, not the watchlist.
+
+**Any other site, through an MCP scraper.** Boards and careers pages without
+a feed can be read through a scraping service that speaks the
+[Model Context Protocol](https://modelcontextprotocol.io/):
+[Apify](https://docs.apify.com/platform/integrations/mcp), or a server of your
+own. Set it up on the **MCP scraper** card in `/settings`:
+
+1. Choose the provider and paste its token. The provider's default tool and
+   arguments are filled in. `APIFY_TOKEN` or
+   `JOBPIPE_MCP_TOKEN` in the environment work instead of a saved token.
+2. Press **Test connection**. It lists the server's tools and calls none of
+   them, so it costs nothing. Click a tool to use it.
+3. Add targets, usually the address of a search results page. Each is one
+   call per ingest, and most services charge for calls.
+4. Switch the source on and save. The next ingest uses it.
+
+To use an Actor from the Apify store, name it in the server address. For
+[All Jobs Scraper](https://apify.com/agentx/all-jobs-scraper) that is
+`https://mcp.apify.com/?tools=agentx/all-jobs-scraper`, with the tool
+`agentx--all-jobs-scraper`, a search term as each target, and arguments such as
+`{"keyword": "{target}", "country": "Germany", "max_results": 10}`. The run is
+started once per target, waited for (up to 10 minutes, then stopped) and its
+rows are read. Every row is kept, so the Actor's own `max_results`
+decides both how many jobs you get and what you pay. An input copied from the
+Apify console works too: put `{target}` where the search term goes, or leave
+**Targets** empty to run it exactly as it is.
+
+If the tool returns job records they are used directly. If it returns a page,
+your configured model reads the postings out of it, and a job is kept only if
+its link is really on that page. Servers must be reachable over https (plain
+http works for localhost). A saved token is tied to the address it was saved
+with: pointing the source somewhere else asks for a new one. You are
+responsible for whether a site's terms allow scraping it.
+
+**Switching a source off.** Every source has an on/off switch on its card in
+`/settings`. Off skips it on the next ingest and keeps its search terms and
+keys. In `config.yaml` that is `sources: enabled: {adzuna: false}`.
 
 **Dedup.** Jobs are keyed by a fingerprint of (company, title), normalized —
 legal suffixes dropped, trailing `(Bengaluru, India)` / `- Remote` / `[L5]`
@@ -644,7 +701,10 @@ Generated letters used to sound generated. Two things fix that, both in
   needed. Add your own standing instructions on top ("short sentences,
   never say passionate") and choose where they apply: **cover letter only,
   resume only, or both**. The scope is stated to the model, so a letter
-  rule does not leak into resume bullets.
+  rule does not leak into resume bullets. **Don't use** keeps the text
+  saved without sending it. For the tone itself, pick a preset, describe
+  your own with **Custom**, or choose **None** to send no tone and no
+  built-in rules.
 - **Your stories.** Real anecdotes in your own words. The model may retell
   at most one per document, only where it fits the posting, in the scope
   you chose. Nobody else has your stories; that is what makes a letter
@@ -676,16 +736,16 @@ filters:
   title_exclude: [intern, director]
   title_include: [engineer, developer]
 
-backend: claude-cli                # or `api`
-cli_model: sonnet                  # CLI aliases: opus / sonnet / haiku
+backend: claude-cli                # or antigravity / api / gemini
+cli_model: sonnet                  # opus / sonnet / haiku, always the newest
 min_score: 60                      # below this never reaches the queue
 ```
 
-Scoring defaults to `claude-opus-5` on the `api` backend because score
+On the `api` backend scoring defaults to the newest Opus, because score
 quality is the whole value of this stage — a bad score costs you a real
-application slot. To cut cost at volume, set `model: claude-sonnet-5` or
-`claude-haiku-4-5`. On `claude-cli` the model is `cli_model`, which takes
-the CLI's aliases (`opus`, `sonnet`, `haiku`) rather than full model ids.
+application slot. To cut cost at volume, choose a Sonnet or Haiku model in
+`/settings`. On `claude-cli` the model is `cli_model`, where the CLI's
+aliases (`opus`, `sonnet`, `haiku`) never go out of date.
 
 `profile.md` — your background in plain prose. The scorer sees only this, so
 specifics beat adjectives, and an honest **Gaps** section makes scores far

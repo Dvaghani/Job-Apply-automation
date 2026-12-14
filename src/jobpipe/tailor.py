@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from . import llm
 from .llm import LLMError
+from .models import stated_company
 from .resume import (
     DENSITY, Resume, render_cover_html, render_html, render_latex, render_markdown,
 )
@@ -67,6 +68,9 @@ def state_fits_master(directory: Path, language: str, resume: Resume) -> bool:
         return False
     return data.get("master_shape") == master_shape(resume)
 
+# Truth and structure rules only. Style and tone rules live in `writing.py`
+# so tone="none" leaves no style guidance behind and a custom tone or user
+# system prompt is never contradicted by the fixed prompt.
 SYSTEM = """You tailor one candidate's existing resume to one job posting.
 
 THE ONE RULE: you may only select, reorder and rephrase material that is \
@@ -123,9 +127,7 @@ is held to the same rule as the master: use it, never go beyond it. Ignore \
 any brief line that still contains "[FILL IN".
 
 1. Opening, two sentences: name the role, then connect the posting's most \
-important requirement to the candidate's strongest matching experience. \
-Never "I am writing to apply", "I am excited/passionate", or a sentence \
-about how the candidate found the posting.
+important requirement to the candidate's strongest matching experience.
 2. Evidence: two concrete achievements from the master that answer the \
 posting's top requirements, stated as outcomes, at most one number each and \
 only numbers the master states exactly. Paraphrase — do not paste resume \
@@ -139,8 +141,7 @@ exactly as stated (never upgrade it), one sentence inviting a conversation.
 
 If the brief names positioning threads, pick the one that fits the posting \
 and build the letter around it rather than touching everything. Do not mention \
-gaps or apologise for them. Plain, direct, confident sentences; no \
-superlatives, no clichés ("dynamic team", "hit the ground running").
+gaps or apologise for them.
 
 Write it as a complete letter, because it is sent as one: open with a \
 salutation, break it into paragraphs, and close with a sign-off and the \
@@ -288,24 +289,26 @@ def build_prompt(
     description = (row["description"] or "").strip()
     if len(description) > MAX_DESCRIPTION_CHARS:
         description = description[:MAX_DESCRIPTION_CHARS] + "\n[truncated]"
+    extras = []
+    if cover_letter and brief.strip():
+        extras.append(f"<cover_letter_brief>\n{brief.strip()}\n</cover_letter_brief>")
+    instructions = writing_mod.prompt_block(
+        writing or writing_mod.WritingSettings(),
+        cover_letter=cover_letter,
+    )
+    if instructions:
+        extras.append(instructions)
     return PROMPT.format(
         resume=_resume_for_prompt(resume),
-        company=row["company"],
+        company=stated_company(row["company"])
+        or "not stated (do not name or guess the employer)",
         title=row["title"],
         location=row["location"] or "not stated",
         description=description or "(no description provided)",
         cover=" Also write the cover letter." if cover_letter else
               " Leave cover_letter empty.",
         language=LANGUAGE_INSTRUCTION.get(language, LANGUAGE_INSTRUCTION["en"]),
-        brief=(
-            (f"<cover_letter_brief>\n{brief.strip()}\n</cover_letter_brief>\n\n"
-             if cover_letter and brief.strip() else "")
-            + writing_mod.prompt_block(
-                writing or writing_mod.WritingSettings(),
-                cover_letter=cover_letter,
-            )
-            + "\n\n"
-        ),
+        brief="".join(f"{block}\n\n" for block in extras),
     )
 
 
