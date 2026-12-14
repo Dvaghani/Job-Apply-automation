@@ -102,7 +102,7 @@ def test_render_emits_only_selected_bullets(master):
     tailoring = T([R(0, [B(0, "Built a ledger."), B(2, "Ran on-call.")])])
     md = render_markdown(master, tailoring)
     assert "Built a ledger." in md
-    assert "Ran on-call." in md
+    assert "Ran on call." in md
     assert "Mentored" not in md          # not selected
     assert "Northwind" not in md         # role contributed nothing
 
@@ -110,7 +110,7 @@ def test_render_emits_only_selected_bullets(master):
 def test_render_preserves_chosen_bullet_order(master):
     tailoring = T([R(0, [B(2, "Ran on-call."), B(0, "Built a ledger.")])])
     md = render_markdown(master, tailoring)
-    assert md.index("Ran on-call.") < md.index("Built a ledger.")
+    assert md.index("Ran on call.") < md.index("Built a ledger.")
 
 
 def test_render_includes_contact_and_education(master):
@@ -234,7 +234,7 @@ def test_languages_reach_the_rendered_resume(tmp_path):
 
 
 def test_education_shows_the_full_date_range(tmp_path):
-    assert "(10/2022 – 09/2026)" in _rendered(tmp_path)
+    assert "(10/2022 to 09/2026)" in _rendered(tmp_path)
 
 
 def test_a_master_without_the_extra_sections_renders_without_empty_headings(tmp_path):
@@ -341,14 +341,14 @@ def test_an_unparseable_date_passes_through_untouched():
 def test_role_dates_read_as_a_range(tmp_path):
     role = resume.Role(index=0, name="IAV", position="Werkstudent",
                        start="2023-07", end="2024-09")
-    assert resume.role_dates(role) == "07/2023 – 09/2024"
-    assert resume.role_dates(role, "de") == "07/2023 – 09/2024"
+    assert resume.role_dates(role) == "07/2023 to 09/2024"
+    assert resume.role_dates(role, "de") == "07/2023 bis 09/2024"
 
 
 def test_an_open_ended_role_says_present_in_the_output_language(tmp_path):
     role = resume.Role(index=0, name="IAV", position="Werkstudent", start="2023-07")
-    assert resume.role_dates(role) == "07/2023 – Present"
-    assert resume.role_dates(role, "de") == "07/2023 – heute"
+    assert resume.role_dates(role) == "07/2023 to Present"
+    assert resume.role_dates(role, "de") == "07/2023 bis heute"
 
 
 def test_the_print_layout_does_not_double_its_margins():
@@ -662,7 +662,7 @@ def test_rendered_project_heading_is_one_line(tmp_path):
     master = _master_with_projects(tmp_path, ["Did the thing."])
     out = tex(master)
     assert "Registered title" not in out
-    assert r"{\itshape M.Sc. thesis, Technische Universität Chemnitz" in out
+    assert r"\textit{M.Sc. thesis, Technische Universität Chemnitz" in out
 
 
 def test_bullets_in_the_letter_become_a_list(tmp_path):
@@ -702,7 +702,7 @@ def test_a_projects_tech_stack_is_printed_under_it(tmp_path):
     path = tmp_path / "r.json"
     path.write_text(json.dumps(data))
     out = tex(load(path))
-    assert r"{\itshape Python, Flask}" in out
+    assert r"\textit{Python, Flask}" in out
     assert "*Python, Flask*" in resume.render_markdown(load(path), T([R(0, [B(0, "x")])]))
 
 
@@ -730,8 +730,10 @@ def test_the_personal_website_is_printed_in_every_format(tmp_path):
     # Saved without a scheme, and still a link that opens.
     assert r"\href{https://github.com/ada}{github.com/ada}" in out
     assert out.index("faGlobe}{") < out.index("faGithub}{")
-    for text in (render_markdown(master, tailored), render_html(master, tailored)):
-        assert "Website: https://ada.github.io/" in text and "Xing" not in text
+    link = "https://ada.github.io/"
+    for text, shown in ((render_markdown(master, tailored), link),
+                        (render_html(master, tailored), f'<a href="{link}">{link}</a>')):
+        assert f"Website: {shown}" in text and "Xing" not in text
 
 
 def test_a_website_that_is_also_a_profile_is_printed_once():

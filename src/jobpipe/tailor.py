@@ -22,6 +22,7 @@ from .llm import LLMError
 from .models import stated_company
 from .resume import (
     DENSITY, Resume, render_cover_html, render_html, render_latex, render_markdown,
+    project_facts,
 )
 from . import folder
 from . import skills as skills_mod
@@ -107,6 +108,12 @@ role: the master's own summary, if it has one, with what matters most for THIS \
 posting first. It is the first thing read, so it says why this candidate fits. \
 Every claim and number in it must be in the master. No "I", and do not restate \
 the name, the location or any contact detail: the header above prints them.
+- **No dashes.** Never use – or — anywhere. Write a range as "2.3 to 4.9 mm" \
+("2,3 bis 4,9 mm" in German) and split a sentence with a comma or a full stop. \
+Avoid hyphenated compounds too: "cross platform", "real time". In German \
+prefer wording that needs none ("Anbindung der OpenAI API" over \
+"OpenAI-API-Anbindung"). Keep a hyphen only where it is part of a name \
+(ECU-TEST) or German spelling requires it.
 - Order skills by relevance to the posting; include only skills the master \
 already lists.
 - In `projects`, return EVERY project the master lists, most relevant to \
@@ -239,7 +246,7 @@ def _resume_for_prompt(resume: Resume) -> str:
         lines += [f"SUMMARY:\n  {resume.basics['summary']}", ""]
     lines.append("WORK (role_index / bullet source_index):")
     for role in resume.roles:
-        lines.append(f"\n[role {role.index}] {role.position} — {role.name} ({role.dates})")
+        lines.append(f"\n[role {role.index}] {role.position}, {role.name} ({role.dates})")
         starts = {start: name for name, start in role.groups}
         for i, highlight in enumerate(role.highlights):
             if i in starts:
@@ -256,10 +263,9 @@ def _resume_for_prompt(resume: Resume) -> str:
         # so each bullet needs a source_index to cite within its project.
         lines.append("\nPROJECTS (project_index / bullet source_index):")
         for i, project in enumerate(resume.projects):
-            lines.append(
-                f"\n[project {i}] {project.get('name', '')}"
-                f" — {project.get('description', '')}"
-            )
+            dates, _, blurb = project_facts(project)
+            about = ", ".join(x for x in (blurb, dates) if x)
+            lines.append(f"\n[project {i}] {project.get('name', '')}" + (f" ({about})" if about else ""))
             if project.get("keywords"):
                 lines.append(f"    tech stack: {', '.join(project['keywords'])}")
             for j, highlight in enumerate(project.get("highlights") or []):
@@ -268,7 +274,7 @@ def _resume_for_prompt(resume: Resume) -> str:
         lines.append("\nEDUCATION:")
         for edu in resume.education:
             lines.append(
-                f"  {edu.get('institution', '')} — "
+                f"  {edu.get('institution', '')}, "
                 f"{edu.get('studyType', '')} {edu.get('area', '')} ({edu.get('endDate', '')})"
             )
     return "\n".join(lines)

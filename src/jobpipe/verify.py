@@ -22,6 +22,8 @@ from dataclasses import dataclass
 # "2023 bei der IAV" is a year followed by a word, not 2023 billion.
 _NUMBER = re.compile(r"(\d[\d,]*\.?\d*)[ \t]*([kKmMbB](?![A-Za-zÄÖÜäöüß]))?(%?)")
 
+_DECIMAL_COMMA = re.compile(r"\d+,\d{1,2}")
+
 _MAGNITUDE = {"k": 1_000, "m": 1_000_000, "b": 1_000_000_000}
 
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -65,7 +67,9 @@ def numbers_in(text: str) -> set[float]:
     values: set[float] = set()
     for raw, suffix, _pct in _NUMBER.findall(text or ""):
         try:
-            value = float(raw.replace(",", ""))
+            # "2,3" is a German 2.3; "2,000" is two thousand.
+            decimal = _DECIMAL_COMMA.fullmatch(raw)
+            value = float(raw.replace(",", "." if decimal else ""))
         except ValueError:
             continue
         if suffix:

@@ -41,6 +41,9 @@ _NAME_IN = {"skills", "interests", "highlightGroups", "projects", "awards"}
 # `keywords` are tool names everywhere but here.
 _KEYWORDS_IN = {"interests"}
 
+# Written where an employer's name would be, but not a name.
+_NO_EMPLOYER = re.compile(r"self[- ]?employed|freelance(r)?", re.I)
+
 _MARK = "translatedFrom"
 
 SYSTEM = """You translate a software engineer's resume from English into \
@@ -79,7 +82,7 @@ class _Translated(BaseModel):
 
 # -- what gets translated ---------------------------------------------------
 
-def _wanted(path: tuple) -> bool:
+def _wanted(path: tuple, text: str = "") -> bool:
     keys = [p for p in path if isinstance(p, str)]
     if not keys:
         return False
@@ -88,7 +91,7 @@ def _wanted(path: tuple) -> bool:
         return True
     owner = keys[-2] if len(keys) > 1 else ""
     if key == "name":
-        return owner in _NAME_IN
+        return owner in _NAME_IN or (owner == "work" and bool(_NO_EMPLOYER.fullmatch(text.strip())))
     if key == "keywords":
         return owner in _KEYWORDS_IN
     return False
@@ -114,7 +117,7 @@ def collect(resume: dict) -> list[tuple[tuple, str]]:
         elif isinstance(node, list):
             for i, value in enumerate(node):
                 walk(value, path + (i,))
-        elif _wanted(path) and _translatable(node):
+        elif _translatable(node) and _wanted(path, node):
             out.append((path, node))
 
     walk(resume, ())

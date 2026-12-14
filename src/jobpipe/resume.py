@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .plain import RANGE, names_in, undash
+
 from .models import stated_company
 
 
@@ -36,11 +38,17 @@ HEADINGS = {
         "summary": "Summary", "experience": "Professional Experience", "projects": "Projects",
         "skills": "Technical Skills", "education": "Education", "languages": "Languages",
         "interests": "Interests", "present": "Present",
+        "certificates": "Certifications", "awards": "Awards",
+        "publications": "Publications", "volunteer": "Volunteer Experience",
+        "score": "Grade", "courses": "Courses", "document": "Resume",
     },
     "de": {
         "summary": "Profil", "experience": "Berufserfahrung", "projects": "Projekte",
         "skills": "Technische Kenntnisse", "education": "Akademische Ausbildung", "languages": "Sprachen",
         "interests": "Interessen", "present": "heute",
+        "certificates": "Zertifikate", "awards": "Auszeichnungen",
+        "publications": "Publikationen", "volunteer": "Ehrenamt",
+        "score": "Note", "courses": "Kurse", "document": "Lebenslauf",
     },
 }
 
@@ -48,9 +56,31 @@ HEADINGS = {
 # The order every format prints them in. A section with nothing in it is left
 # out, heading included.
 SECTION_ORDER = (
-    "summary", "skills", "experience", "projects", "education", "languages",
-    "interests",
+    "summary", "skills", "experience", "projects", "education", "certificates",
+    "awards", "publications", "volunteer", "languages", "interests",
 )
+
+# Sections of short entries: which fields make up the line, in order. The last
+# one or two are dates.
+LISTED_SECTIONS = {
+    "certificates": ("name", "issuer", "date"),
+    "awards": ("title", "awarder", "date"),
+    "publications": ("name", "publisher", "releaseDate"),
+    "volunteer": ("position", "organization", "startDate", "endDate"),
+}
+
+# A country given only as its code, spelled out for a reader and a parser.
+COUNTRIES = {
+    "DE": {"en": "Germany", "de": "Deutschland"},
+    "AT": {"en": "Austria", "de": "Österreich"},
+    "CH": {"en": "Switzerland", "de": "Schweiz"},
+    "IN": {"en": "India", "de": "Indien"},
+    "NL": {"en": "Netherlands", "de": "Niederlande"},
+    "FR": {"en": "France", "de": "Frankreich"},
+    "PL": {"en": "Poland", "de": "Polen"},
+    "GB": {"en": "United Kingdom", "de": "Vereinigtes Königreich"},
+    "US": {"en": "United States", "de": "USA"},
+}
 
 
 def headings(language: str) -> dict:
@@ -72,6 +102,8 @@ class Role:
     # work. The highlights stay one flat list, so a bullet's index still
     # addresses it the way tailoring and verification expect.
     groups: list[tuple[str, int]] = None  # type: ignore[assignment]
+    # The line or two some resumes put above a role's bullets.
+    summary: str = ""
 
     def __post_init__(self):
         if self.highlights is None:
@@ -171,12 +203,13 @@ def load(path: str | Path) -> Resume:
                 position=item.get("position", ""),
                 start=item.get("startDate", ""),
                 end=item.get("endDate", ""),
-                location=item.get("location", ""),
+                location=where(item.get("location")),
                 highlights=[str(h) for h in highlights],
                 groups=[
                     (str(g.get("name") or ""), int(g.get("start") or 0))
                     for g in item.get("highlightGroups") or []
                 ],
+                summary=str(item.get("summary") or "").strip(),
             )
         )
 
@@ -219,13 +252,33 @@ def format_month(value: str, language: str = "en") -> str:
 
 def role_dates(role: Role, language: str = "en") -> str:
     """A role's date range, with "Present" in the output language."""
-    start = format_month(role.start, language)
-    end = format_month(role.end, language)
-    if start and end:
-        return f"{start} – {end}"
-    if start:
-        return f"{start} – {headings(language)['present']}"
-    return end or ""
+    return date_range(
+        role.start, role.end or (headings(language)["present"] if role.start else ""), language)
+
+
+def date_range(start, end, language: str = "en") -> str:
+    """Two dates with a word between them, or the one there is."""
+    start = format_month(str(start or ""), language)
+    end = format_month(str(end or ""), language)
+    if start and end and start != end:
+        return f"{start} {RANGE.get(language, RANGE['en'])} {end}"
+    return end or start
+
+
+def where(location, language: str = "en") -> str:
+    """Address, postcode and city, region, country: whatever there is."""
+    if not isinstance(location, dict):
+        return str(location or "").strip()
+    code = str(location.get("countryCode") or "").strip().upper()
+    country = location.get("country") or COUNTRIES.get(code, {}).get(
+        language if language in RANGE else "en", "")
+    place = " ".join(str(x) for x in (location.get("postalCode"), location.get("city")) if x)
+    out: list[str] = []
+    for part in (location.get("address"), place, location.get("region"), country):
+        part = str(part or "").strip()
+        if part and part.casefold() not in ", ".join(out).casefold():
+            out.append(part)
+    return ", ".join(out)
 
 
 # A project heading is one line. A master's `description` is free text and
@@ -258,6 +311,101 @@ def project_blurb(description: str) -> str:
     return blurb[:PROJECT_BLURB_CHARS].rsplit(" ", 1)[0].rstrip(",;:—-") + "..."
 
 
+_WHEN = (
+    r"(?:(?:jan|feb|mär|mar|apr|may|mai|jun|jul|aug|sep|oct|okt|nov|dec|dez|spring"
+    r"|summer|autumn|fall|winter|sommer)[a-zäé]*\.?\s+|\d{1,2}/)?(?:19|20)\d\d"
+)
+_DATES = rf"{_WHEN}(?:\s*(?:[-–—]|to|bis)\s*(?:{_WHEN}|present|heute|today))?"
+_DATES_ONLY = re.compile(_DATES, re.I)
+_ENDS_IN_DATES = re.compile(rf"(.+?)(?:\s*\(({_DATES})\)|,\s*({_DATES}))", re.I)
+# A whole piece that is an address. "Node.js" and "ASP.NET" are not.
+_LINK_ONLY = re.compile(
+    r"(?:https?://|www\.)\S+|[\w-]+(?:\.[\w-]+)+/\S*"
+    r"|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|app|ai|de|at|ch|eu|me|co|in|uk|info|tech)"
+)
+
+
+def project_facts(project: dict, language: str = "en") -> tuple[str, list[str], str]:
+    """A project's (dates, links, one-line description).
+
+    Resumes uploaded before projects had fields for them carry the dates and
+    links inside the description, as "2026 | demo.example.app". They are
+    picked out of there, so each lands where a reader and a parser look.
+    """
+    dates = date_range(project.get("startDate"), project.get("endDate"), language)
+    links = [project.get("url")]
+    more = project.get("links") or []
+    links += [
+        x.get("url") if isinstance(x, dict) else x
+        for x in (more if isinstance(more, list) else [more])
+    ]
+    rest = []
+    for piece in re.split(r"\s*[|·•]\s*", str(project.get("description") or "")):
+        piece = piece.strip()
+        dated = _ENDS_IN_DATES.fullmatch(piece)
+        if _LINK_ONLY.fullmatch(piece):
+            links.append(piece)
+        elif _DATES_ONLY.fullmatch(piece) and dates in ("", piece):
+            dates = piece
+        elif dated and not dates:
+            rest.append(dated.group(1))
+            dates = dated.group(2) or dated.group(3)
+        elif piece:
+            rest.append(piece)
+    found = contact_links({"profiles": [{"url": link} for link in links]})
+    return (
+        undash(dates, language), [link["url"] for link in found],
+        project_blurb(", ".join(rest)),
+    )
+
+
+def listed_entries(resume: Resume, section: str, language: str) -> list[tuple[str, str, list[str]]]:
+    """(line, link, further lines) for each entry of a LISTED_SECTIONS one."""
+    *texts, last = LISTED_SECTIONS[section]
+    out = []
+    for item in resume.raw.get(section) or []:
+        if not isinstance(item, dict):
+            item = {texts[0]: item}
+        dates = format_month(str(item.get(last) or ""), language)
+        words = [f for f in texts if f != "startDate"]
+        if "startDate" in texts:
+            dates = date_range(item.get("startDate"), item.get(last), language)
+        line = ", ".join(str(x).strip() for x in [*(item.get(f) for f in words), dates] if x)
+        if line:
+            link = contact_links({"url": item.get("url")})
+            more = [item.get("summary"), *(item.get("highlights") or [])]
+            out.append((line, link[0]["url"] if link else "", [str(m) for m in more if m]))
+    return out
+
+
+def education_notes(edu: dict, h: dict) -> list[str]:
+    """Grade and courses, each a line of its own."""
+    courses = ", ".join(str(c) for c in edu.get("courses") or [] if c)
+    return [f"{h[key]}: {value}" for key, value in
+            (("score", edu.get("score")), ("courses", courses)) if value]
+
+
+def roles_to_print(resume: Resume, tailored) -> list[tuple[Role, list]]:
+    """Each role with its tailored bullets. One the master gives no bullets is
+    still a job that was held, so it is printed without any."""
+    selected = {r.role_index: list(r.bullets) for r in tailored.roles}
+    return [
+        (role, selected.get(role.index, [])) for role in resume.roles
+        if selected.get(role.index) or not role.highlights
+    ]
+
+
+def hyphenated_names(resume: Resume) -> frozenset[str]:
+    """Names this resume spells with a hyphen; see `plain.names_in`."""
+    owners = [resume.name, *(r.name for r in resume.roles)]
+    owners += [str(e.get("institution") or "") for e in resume.education]
+    links = [word.strip(",.()") for name in owners for word in name.split()]
+    links += [link["url"] for link in contact_links(resume.basics)]
+    for project in resume.projects:
+        links += project_facts(project)[1]
+    return names_in([*links, *map(str, resume.all_skill_keywords())])
+
+
 def resolve_projects(resume: Resume, tailored) -> list[tuple[dict, list[str]]]:
     """The (project, bullets) pairs to render.
 
@@ -270,6 +418,7 @@ def resolve_projects(resume: Resume, tailored) -> list[tuple[dict, list[str]]]:
     tailored_projects = list(getattr(tailored, "projects", None) or [])
     if tailored_projects:
         out = []
+        printed = {item.project_index for item in tailored_projects}
         for item in tailored_projects:
             index = item.project_index
             if not 0 <= index < len(resume.projects):
@@ -278,7 +427,11 @@ def resolve_projects(resume: Resume, tailored) -> list[tuple[dict, list[str]]]:
             if bullets:
                 out.append((resume.projects[index], bullets))
         if out:
-            return out
+            # One without bullets has nothing to tailor, but still exists.
+            return out + [
+                (p, []) for i, p in enumerate(resume.projects)
+                if i not in printed and not p.get("highlights")
+            ]
 
     projects = resume.projects
     wanted = list(getattr(tailored, "selected_projects", None) or [])
@@ -325,6 +478,8 @@ def contact_links(basics: dict) -> list[dict]:
         url = str(entry.get("url") or "").strip()
         if not url:
             continue
+        if re.match(r"(?:javascript|data|file|vbscript):", url, re.I):
+            continue
         if not re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
             url = "https://" + url.lstrip("/")
         link = {"network": str(entry.get("network") or "").strip(), "url": url}
@@ -347,13 +502,18 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
     """
     h = headings(language)
     b = resume.basics
-    lines: list[str] = [f"# {b.get('name', '')}"]
+    names = hyphenated_names(resume)
 
-    contact = [b.get("email"), b.get("phone")]
-    loc = b.get("location") or {}
-    city = ", ".join(x for x in [loc.get("city"), loc.get("region")] if x)
-    if city:
-        contact.append(city)
+    def say(text, join: str = ", ") -> str:
+        return undash(text, language, names, join)
+
+    def proper(name) -> str:
+        return undash(name, language, compounds=False)
+
+    header: list[str] = [f"# {b.get('name', '')}"]
+    if b.get("label"):
+        header += ["", f"**{say(b['label'])}**"]
+    contact = [b.get("email"), b.get("phone"), where(b.get("location"), language)]
     for profile in contact_links(b):
         url = profile["url"]
         # Labeled as plain text, never an icon or a bare unlabeled URL —
@@ -363,106 +523,106 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
         contact.append(f"{network}: {url}" if network else url)
     contact = [c for c in contact if c]
     if contact:
-        lines += ["", " · ".join(contact)]
+        header += ["", " · ".join(contact)]
 
-    header = lines
     parts: dict[str, list[str]] = {name: [] for name in SECTION_ORDER}
 
     summary = resume_summary(resume, tailored)
     if summary:
-        parts["summary"] += ["", "## " + h["summary"], "", summary]
+        parts["summary"] += [say(summary)]
 
     lines = parts["experience"]
-    selected = {r.role_index: r for r in tailored.roles}
-    if selected:
-        lines += ["", "## " + h["experience"]]
-        for role in resume.roles:
-            chosen = selected.get(role.index)
-            if not chosen or not chosen.bullets:
-                continue
-            lines += ["", f"### {role.position} — {role.name}"]
-            meta = " · ".join(
-                x for x in [role_dates(role, language), role.location] if x
-            )
-            if meta:
-                lines += [f"*{meta}*"]
-            for name, bullets in role_bullet_groups(role, chosen.bullets):
-                lines += [""]
-                if name:
-                    lines += [f"*{name}*", ""]
-                lines += [f"- {bullet.text}" for bullet in bullets]
+    for role, chosen in roles_to_print(resume, tailored):
+        title = ", ".join(x for x in [say(role.position), proper(role.name)] if x)
+        lines += ["", f"### {title}"]
+        meta = " · ".join(x for x in [role_dates(role, language), role.location] if x)
+        if meta:
+            lines += [f"*{meta}*"]
+        if role.summary:
+            lines += ["", say(role.summary)]
+        for name, bullets in role_bullet_groups(role, chosen):
+            lines += [""]
+            if name:
+                lines += [f"*{say(name)}*", ""]
+            lines += [f"- {say(bullet.text)}" for bullet in bullets]
 
     # Everything below is copied from the master, not rewritten by the model.
     # That is deliberate: it is the reason these sections need no verification
     # pass — there is no route by which a project or a thesis could acquire a
     # claim you did not write yourself.
     lines = parts["education"]
-    if resume.education:
-        lines += ["", "## " + h["education"]]
-        for edu in resume.education:
-            degree = " ".join(
-                x for x in [edu.get("studyType"), edu.get("area")] if x
-            )
-            dates = " – ".join(
-                format_month(x, language)
-                for x in [edu.get("startDate"), edu.get("endDate")] if x
-            )
-            entry = f"**{edu.get('institution', '')}**"
-            if degree:
-                entry += f" — {degree}"
-            if dates:
-                entry += f" ({dates})"
-            lines += ["", entry]
-            if edu.get("location"):
-                lines += [f"*{edu['location']}*"]
-            # The thesis lives here. On a perception or ADAS posting it is
-            # often the single most relevant thing on the page, and it was
-            # being dropped entirely.
-            if edu.get("summary"):
-                lines += ["", edu["summary"]]
-            if edu.get("highlights"):
-                lines += [""]
-                lines += [f"- {item}" for item in edu["highlights"]]
+    for edu in resume.education:
+        degree = " ".join(x for x in [edu.get("studyType"), edu.get("area")] if x)
+        dates = date_range(edu.get("startDate"), edu.get("endDate"), language)
+        entry = f"**{proper(edu.get('institution'))}**"
+        if degree:
+            entry += f", {say(degree)}"
+        if dates:
+            entry += f" ({dates})"
+        lines += ["", entry]
+        if edu.get("location"):
+            lines += [f"*{where(edu['location'], language)}*"]
+        for note in education_notes(edu, h):
+            lines += ["", say(note)]
+        # The thesis lives here. On a perception or ADAS posting it is
+        # often the single most relevant thing on the page, and it was
+        # being dropped entirely.
+        if edu.get("summary"):
+            lines += ["", say(edu["summary"])]
+        if edu.get("highlights"):
+            lines += [""]
+            lines += [f"- {say(item)}" for item in edu["highlights"]]
 
     if tailored.selected_skills:
-        parts["skills"] += [
-            "", "## " + h["skills"], "", ", ".join(tailored.selected_skills)]
+        parts["skills"] += [", ".join(say(s) for s in tailored.selected_skills)]
 
-    if resume.languages:
-        spoken = ", ".join(
-            f"{item.get('language', '')} ({item.get('fluency', '')})".replace(" ()", "")
-            for item in resume.languages
-            if item.get("language")
-        )
-        if spoken:
-            parts["languages"] += ["", "## " + h["languages"], "", spoken]
+    spoken = spoken_languages(resume)
+    if spoken:
+        parts["languages"] += [", ".join(
+            f"{say(name)} ({say(level)})" if level else say(name) for name, level in spoken)]
 
     lines = parts["projects"]
-    entries = resolve_projects(resume, tailored)
-    if entries:
-        lines += ["", "## " + h["projects"]]
-        for project, bullets in entries:
-            lines += ["", f"### {project.get('name', '')}"]
-            blurb = project_blurb(project.get("description", ""))
-            if blurb:
-                lines += [f"*{blurb}*"]
-            stack = [str(k) for k in project.get("keywords") or [] if k]
-            if stack:
-                lines += [f"*{', '.join(stack)}*"]
-            lines += [""]
-            lines += [f"- {item}" for item in bullets]
+    for project, bullets in resolve_projects(resume, tailored):
+        dates, links, blurb = project_facts(project, language)
+        lines += ["", f"### {say(project.get('name'), ': ')}"]
+        about = " · ".join(x for x in [say(blurb), dates] if x)
+        if about:
+            lines += [f"*{about}*"]
+        if links:
+            lines += ["", " · ".join(links)]
+        stack = [str(k) for k in project.get("keywords") or [] if k]
+        if stack:
+            lines += ["", f"*{', '.join(stack)}*"]
+        lines += [""]
+        lines += [f"- {say(item)}" for item in bullets]
+
+    for section in LISTED_SECTIONS:
+        for line, link, more in listed_entries(resume, section, language):
+            text = " ".join([say(line), link]).strip()
+            parts[section] += ["- " + ". ".join([text, *(say(m) for m in more)])]
 
     interests = resume_interests(resume)
     if interests:
-        parts["interests"] += ["", "## " + h["interests"], "", ", ".join(interests)]
+        parts["interests"] += [", ".join(say(name) for name in interests)]
 
-    body = [line for name in SECTION_ORDER for line in parts[name]]
-    return "\n".join(header + body).strip() + "\n"
+    body: list[str] = []
+    for name in SECTION_ORDER:
+        if parts[name]:
+            body += ["", "## " + h[name], "", *parts[name]]
+    text = "\n".join(header + body).strip() + "\n"
+    return re.sub(r"\n{3,}", "\n\n", text)
+
+
+def spoken_languages(resume: Resume) -> list[tuple[str, str]]:
+    return [
+        (str(item["language"]), str(item.get("fluency") or ""))
+        for item in resume.languages if item.get("language")
+    ]
 
 
 HTML_SHELL = """<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
-<title>{name} — {role}</title>
+<title>{name}, {role}</title>
 <style>
   body {{ max-width: 7.5in; margin: 0 auto; padding: 0.5in;
          font: 10pt/1.275 "Open Sans", Arial, sans-serif; color: #000;
@@ -542,7 +702,7 @@ def render_html(
             out.append(f"<h2>{_inline(stripped[3:])}</h2>")
         elif stripped.startswith("# "):
             out.append(f"<h1>{_inline(stripped[2:])}</h1>")
-        elif i < 4 and "·" in stripped:
+        elif i < 6 and "·" in stripped:
             out.append(f'<p class="contact">{_inline(stripped)}</p>')
         else:
             out.append(f"<p>{_inline(stripped)}</p>")
@@ -561,8 +721,9 @@ def _escape(text: str) -> str:
 
 
 def _inline(text: str) -> str:
-    """Escape, then apply **bold** and *italic*."""
+    """Escape, then apply links, **bold** and *italic*."""
     out = _escape(text)
+    out = re.sub(r"(https?://[^\s<>\"]+)", r'<a href="\1">\1</a>', out)
     out = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", out)
     out = re.sub(r"(?<!\*)\*([^*]+?)\*(?!\*)", r"<em>\1</em>", out)
     return out
@@ -762,6 +923,8 @@ _LATEX_PREAMBLE = r"""%-------------------------
 \usepackage{fontawesome5}
 \usepackage{accsupp}
 \usepackage[hidelinks]{hyperref}
+% Parsers fall back to these for the name, and to the language for the rest.
+\hypersetup{pdftitle={@PDFTITLE@},pdfauthor={@PDFAUTHOR@},pdflang={@PDFLANG@}}
 \input{glyphtounicode}
 
 \pagestyle{empty}
@@ -770,6 +933,9 @@ _LATEX_PREAMBLE = r"""%-------------------------
 \raggedright
 \setlength{\parindent}{0pt}
 \setlength{\tabcolsep}{0pt}
+% A word split at a line end is extracted in two halves.
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
 
 % Keep the generated PDF machine-readable, so an ATS parses it.
 \pdfgentounicode=1
@@ -862,7 +1028,7 @@ def _profile_link(profile: dict) -> str:
     return f"\\contactItem{{{icon}}}{{\\href{{{latex_escape(url)}}}{{{shown}}}}}"
 
 
-def _latex_header(resume: Resume) -> list[str]:
+def _latex_header(resume: Resume, language: str = "en") -> list[str]:
     """Name and contact details on the left, the headshot on the right."""
     b = resume.basics
     contact = []
@@ -871,16 +1037,9 @@ def _latex_header(resume: Resume) -> list[str]:
         contact.append(f"\\contactItem{{\\faEnvelope}}{{\\href{{mailto:{email}}}{{{email}}}}}")
     if b.get("phone"):
         contact.append(f"\\contactItem{{\\faPhone}}{{{latex_escape(b['phone'])}}}")
-    location = b.get("location") or {}
-    where = ", ".join(
-        x for x in [
-            location.get("address"),
-            " ".join(y for y in [location.get("postalCode"), location.get("city")] if y),
-            location.get("region"),
-        ] if x
-    )
-    if where:
-        contact.append(f"\\contactItem{{\\faMapMarker*}}{{{latex_escape(where)}}}")
+    place = where(b.get("location"), language)
+    if place:
+        contact.append(f"\\contactItem{{\\faMapMarker*}}{{{latex_escape(place)}}}")
     contact += [_profile_link(link) for link in contact_links(b)]
 
     left = [
@@ -888,6 +1047,9 @@ def _latex_header(resume: Resume) -> list[str]:
         r"{\fontsize{21pt}{26pt}\selectfont\bfseries\textls[15]{"
         f"{latex_escape(b.get('name', ''))}}}}}\\par\\vspace{{5pt}}",
     ]
+    if b.get("label"):
+        label = undash(b["label"], language, hyphenated_names(resume))
+        left.append(f"{{\\fontsize{{11pt}}{{14pt}}\\selectfont {latex_escape(label)}\\par}}\\vspace{{2pt}}")
     if contact:
         left.append(
             "{\\fontsize{10pt}{21.6pt}\\selectfont " + "\n".join(contact) + "\\par}"
@@ -917,7 +1079,7 @@ def _latex_header(resume: Resume) -> list[str]:
     ]
 
 
-def _latex_skills(resume: Resume, tailored, heading: str, row_gap: str) -> list[str]:
+def _latex_skills(resume: Resume, tailored, heading: str, row_gap: str, say) -> list[str]:
     """Skills, kept in the master's groups but filtered to the selection.
 
     The tailoring returns one flat, relevance-ordered list. Printing it flat
@@ -964,8 +1126,8 @@ def _latex_skills(resume: Resume, tailored, heading: str, row_gap: str) -> list[
         if n:
             lines.append(f"\\vspace{{{row_gap}}}")
         if name:
-            lines.append(f"\\textbf{{{latex_escape(name)}}}\\par")
-        lines.append(" • ".join(latex_escape(str(k)) for k in keywords) + r"\par")
+            lines.append(f"\\textbf{{{say(name)}}}\\par")
+        lines.append(" • ".join(say(k) for k in keywords) + r"\par")
     lines += [
         r"\end{minipage}\end{lrbox}",
         r"\needspace{\dimexpr\ht\resumeKeepBox+\dp\resumeKeepBox+40pt\relax}",
@@ -976,49 +1138,29 @@ def _latex_skills(resume: Resume, tailored, heading: str, row_gap: str) -> list[
     return lines
 
 
-def _latex_grid(cells: list[str], columns: int, gap: float, row_gap: str) -> list[str]:
-    """Cells left to right in equal columns, as Languages and Interests are set."""
-    width = (1 - gap * (columns - 1)) / columns
-    spec = f"@{{\\hspace{{{gap:.3f}\\textwidth}}}}".join(
-        [f">{{\\raggedright\\arraybackslash}}p{{{width:.3f}\\textwidth}}"] * columns
-    )
-    lines = [f"\\begin{{tabular}}{{@{{}}{spec}@{{}}}}"]
-    for start in range(0, len(cells), columns):
-        row = cells[start:start + columns]
-        row += [""] * (columns - len(row))
-        lines.append("  " + " & ".join(row) + f" \\\\[{row_gap}]")
-    lines.append(r"\end{tabular}")
-    return lines
-
-
-def _project_date(project: dict, language: str) -> str:
-    """The year (or month) a project heading carries on its right."""
-    start = format_month(str(project.get("startDate") or ""), language)
-    end = format_month(str(project.get("endDate") or ""), language)
-    if start and end and start != end:
-        return f"{start} -- {end}"
-    return end or start
-
-
 # "Thesis: …", "Recognition: …" — a short label worth setting in bold.
 _LABEL = re.compile(r"^([^:.]{1,30}):\s+")
 
 
-def _labelled(text: str) -> str:
+def _labelled(text: str, say) -> str:
     """Escape a line, setting a leading "Label:" in bold."""
     match = _LABEL.match(text or "")
     if not match:
-        return latex_escape(text)
-    return (
-        f"\\textbf{{{latex_escape(match.group(1))}:}} "
-        f"{latex_escape(text[match.end():])}"
-    )
+        return say(text)
+    return f"\\textbf{{{say(match.group(1))}:}} {say(text[match.end():])}"
+
+
+def _href(url: str) -> str:
+    return f"\\href{{{latex_escape(url)}}}{{{latex_escape(_display_url(url))}}}"
 
 
 def _latex_bullets(items: list[str]) -> list[str]:
+    """A list of lines that are LaTeX already. An empty one does not compile."""
+    if not items:
+        return []
     return [
         r"\begin{itemize}",
-        *[f"  \\item {latex_escape(item)}" for item in items],
+        *[f"  \\item {item}" for item in items],
         r"\end{itemize}",
     ]
 
@@ -1037,150 +1179,123 @@ def render_latex(
     come in SECTION_ORDER.
     """
     h = headings(language)
-    preamble = (
-        _LATEX_PREAMBLE
-        .replace("@BABEL@", _BABEL.get(language, _BABEL["en"]))
-    )
+    names = hyphenated_names(resume)
+
+    def say(text, join: str = ", ") -> str:
+        return latex_escape(undash(text, language, names, join))
+
+    def proper(name) -> str:
+        return latex_escape(undash(name, language, compounds=False))
+
     preset = DENSITY[max(0, min(density, len(DENSITY) - 1))]
-    for key, value in preset.items():
-        preamble = preamble.replace(f"@{key}@", value)
-    out = [preamble]
-    header = _latex_header(resume)
+    values = {
+        "BABEL": _BABEL.get(language, _BABEL["en"]),
+        "PDFTITLE": latex_escape(f"{resume.name}, {h['document']}"),
+        "PDFAUTHOR": latex_escape(resume.name),
+        "PDFLANG": language if language in _BABEL else "en",
+        **preset,
+    }
+    preamble = re.sub(
+        r"@([A-Z]+)@", lambda m: values.get(m.group(1), m.group(0)), _LATEX_PREAMBLE)
+    header = _latex_header(resume, language)
     parts: dict[str, list[str]] = {name: [] for name in SECTION_ORDER}
+
+    def section(name: str) -> str:
+        return f"\\section{{{latex_escape(h[name])}}}"
 
     summary = resume_summary(resume, tailored)
     if summary:
-        parts["summary"] += [
-            f"\\section{{{latex_escape(h['summary'])}}}",
-            f"{latex_escape(summary)}\\par",
-            "",
-        ]
+        parts["summary"] += [section("summary"), f"{say(summary)}\\par", ""]
 
     lines = parts["experience"]
-    selected = {r.role_index: r for r in tailored.roles}
-    chosen_roles = [
-        (role, selected[role.index]) for role in resume.roles
-        if role.index in selected and selected[role.index].bullets
-    ]
-    if chosen_roles:
-        lines.append(f"\\section{{{latex_escape(h['experience'])}}}")
-        for n, (role, chosen) in enumerate(chosen_roles):
-            if n:
-                lines.append(r"\resumeEntryGap")
-            lines += [
-                f"\\resumeEntry{{{latex_escape(role.name)}}}"
-                f"{{{latex_escape(role_dates(role, language))}}}"
-                f"{{{latex_escape(role.position)}}}"
-                f"{{{latex_escape(role.location)}}}",
-            ]
-            groups = role_bullet_groups(role, chosen.bullets)
-            for g, (name, bullets) in enumerate(groups):
-                if g:
-                    lines.append(r"\resumeGroupGap")
-                if name:
-                    lines.append(f"\\textit{{{latex_escape(name)}}}\\par\\nopagebreak")
-                lines += _latex_bullets([bullet.text for bullet in bullets])
-            lines.append("")
+    for n, (role, chosen) in enumerate(roles_to_print(resume, tailored)):
+        lines.append(r"\resumeEntryGap" if n else section("experience"))
+        lines.append(
+            f"\\resumeEntry{{{proper(role.name)}}}"
+            f"{{{latex_escape(role_dates(role, language))}}}"
+            f"{{{say(role.position)}}}{{{proper(role.location)}}}"
+        )
+        if role.summary:
+            lines.append(f"{say(role.summary)}\\par")
+        for g, (name, bullets) in enumerate(role_bullet_groups(role, chosen)):
+            if g:
+                lines.append(r"\resumeGroupGap")
+            if name and bullets:
+                lines.append(f"\\textit{{{say(name)}}}\\par\\nopagebreak")
+            lines += _latex_bullets([say(bullet.text) for bullet in bullets])
+        lines.append("")
 
     lines = parts["education"]
-    if resume.education:
-        lines.append(f"\\section{{{latex_escape(h['education'])}}}")
-        for n, edu in enumerate(resume.education):
-            if n:
-                lines.append(r"\resumeEntryGap")
-            degree = " ".join(
-                x for x in [edu.get("studyType"), edu.get("area")] if x
-            )
-            dates = " -- ".join(
-                format_month(x, language)
-                for x in [edu.get("startDate"), edu.get("endDate")] if x
-            )
-            lines.append(
-                f"\\resumeEntry{{{latex_escape(degree)}}}{{{latex_escape(dates)}}}"
-                f"{{{latex_escape(edu.get('institution', ''))}}}"
-                f"{{{latex_escape(edu.get('location', ''))}}}"
-            )
-            # The thesis lives in the education summary. On a perception or
-            # ADAS posting it is often the most relevant line on the page.
-            if edu.get("summary"):
-                lines.append(f"{_labelled(edu['summary'])}\\par")
-            if edu.get("highlights"):
-                lines += _latex_bullets(edu["highlights"])
-            lines.append("")
+    for n, edu in enumerate(resume.education):
+        lines.append(r"\resumeEntryGap" if n else section("education"))
+        degree = " ".join(x for x in [edu.get("studyType"), edu.get("area")] if x)
+        dates = date_range(edu.get("startDate"), edu.get("endDate"), language)
+        lines.append(
+            f"\\resumeEntry{{{say(degree)}}}{{{latex_escape(dates)}}}"
+            f"{{{proper(edu.get('institution'))}}}"
+            f"{{{proper(where(edu.get('location'), language))}}}"
+        )
+        lines += [f"{_labelled(note, say)}\\par" for note in education_notes(edu, h)]
+        # The thesis lives in the education summary. On a perception or
+        # ADAS posting it is often the most relevant line on the page.
+        if edu.get("summary"):
+            lines.append(f"{_labelled(edu['summary'], say)}\\par")
+        lines += _latex_bullets([say(item) for item in edu.get("highlights") or []])
+        lines.append("")
 
-    parts["skills"] += _latex_skills(resume, tailored, h["skills"], preset["ROWGAP"])
+    parts["skills"] += _latex_skills(resume, tailored, h["skills"], preset["ROWGAP"], say)
 
+    # One running line, not columns: text set side by side is read across by
+    # some parsers and down by others, which pairs a language with the wrong
+    # level.
     spoken = [
-        f"\\textbf{{{latex_escape(item['language'])}}}\\newline "
-        f"{latex_escape(item.get('fluency', ''))}"
-        for item in resume.languages
-        if item.get("language")
+        f"\\textbf{{{say(name)}}}" + (f": {say(level)}" if level else "")
+        for name, level in spoken_languages(resume)
     ]
     if spoken:
-        parts["languages"] += [
-            f"\\section{{{latex_escape(h['languages'])}}}",
-            *_latex_grid(spoken, 2, 0.04, "0pt"),
-            "",
-        ]
+        parts["languages"] += [section("languages"), " • ".join(spoken) + r"\par", ""]
 
     lines = parts["projects"]
-    entries = resolve_projects(resume, tailored)
-    if entries:
-        lines.append(f"\\section{{{latex_escape(h['projects'])}}}")
-        for n, (project, bullets) in enumerate(entries):
-            if n:
-                lines.append(r"\resumeEntryGap")
-            lines.append(r"\needspace{5\baselineskip}")
-            lines.append(
-                f"\\textbf{{{latex_escape(project.get('name', ''))}}}"
-                f"\\hfill {latex_escape(_project_date(project, language))}"
-                r"\par\nopagebreak"
-            )
-            subtitle = []
-            blurb = project_blurb(project.get("description", ""))
-            if blurb:
-                subtitle.append(latex_escape(blurb))
-            url = (project.get("url") or "").strip()
-            if url:
-                subtitle.append(
-                    f"\\href{{{latex_escape(url)}}}"
-                    f"{{{latex_escape(_display_url(url))}}}"
-                )
-            if subtitle:
-                lines.append(
-                    "{\\itshape " + " $\\cdot$ ".join(subtitle) + "}\\par\\nopagebreak"
-                )
-            # The tech stack, straight from the master: what the project was
-            # built with, set apart so a skim picks it up.
-            stack = [str(k) for k in project.get("keywords") or [] if k]
-            if stack:
-                lines.append(
-                    "{\\itshape "
-                    f"{latex_escape(', '.join(stack))}}}\\par\\nopagebreak"
-                )
-            if len(bullets) == 1:
-                lines.append(f"{latex_escape(bullets[0])}\\par")
-            else:
-                lines += _latex_bullets(bullets)
-            lines.append("")
+    for n, (project, bullets) in enumerate(resolve_projects(resume, tailored)):
+        dates, links, blurb = project_facts(project, language)
+        lines.append(r"\resumeEntryGap" if n else section("projects"))
+        lines.append(r"\needspace{5\baselineskip}")
+        lines.append(
+            f"\\textbf{{{say(project.get('name'), ': ')}}}"
+            f"\\hfill {latex_escape(dates)}" r"\par\nopagebreak"
+        )
+        if blurb:
+            lines.append(f"\\textit{{{say(blurb)}}}\\par\\nopagebreak")
+        # On a line of their own and every one of them clickable.
+        if links:
+            lines.append(" • ".join(_href(url) for url in links) + r"\par\nopagebreak")
+        # The tech stack, straight from the master: what the project was
+        # built with, set apart so a skim picks it up.
+        stack = [str(k) for k in project.get("keywords") or [] if k]
+        if stack:
+            lines.append(f"\\textit{{{say(', '.join(stack))}}}\\par\\nopagebreak")
+        if len(bullets) == 1:
+            lines.append(f"{say(bullets[0])}\\par")
+        else:
+            lines += _latex_bullets([say(item) for item in bullets])
+        lines.append("")
+
+    for name in LISTED_SECTIONS:
+        entries = [
+            ". ".join([" ".join(x for x in [say(line), link and _href(link)] if x),
+                       *(say(m) for m in more)])
+            for line, link, more in listed_entries(resume, name, language)
+        ]
+        if entries:
+            parts[name] += [section(name), *_latex_bullets(entries), ""]
 
     interests = resume_interests(resume)
     if interests:
-        cells = [
-            "\\hangindent=9pt\\hangafter=1\\makebox[9pt][l]{\\raisebox{-0.8pt}{\\fontsize{14pt}{10pt}\\selectfont\\textbullet}}"
-            + latex_escape(name)
-            for name in interests
-        ]
         parts["interests"] += [
-            f"\\section{{{latex_escape(h['interests'])}}}",
-            *_latex_grid(cells, 3, 0.035, "4pt"),
-            "",
-        ]
+            section("interests"), " • ".join(say(name) for name in interests) + r"\par", ""]
 
     body = [line for name in SECTION_ORDER for line in parts[name]]
-    out.append("\n".join(header + body))
-    out.append("\n\\end{document}\n")
-    return "\n".join(out)
+    return "\n".join([preamble, "\n".join(header + body), "\n\\end{document}\n"])
 
 
 def resume_interests(resume: Resume) -> list[str]:

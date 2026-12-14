@@ -27,14 +27,15 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from . import llm
 from .config import ConfigError, canonical_backend
-from .resume import SUBJECT
+from .resume import SUBJECT, where
 
 log = logging.getLogger(__name__)
 
@@ -183,6 +184,19 @@ def extract_text(filename: str, data: bytes) -> str:
 
 # -- the shape the model must return (JSON Resume) -------------------------
 
+# JSON Resume files written elsewhere give a place as {"city", "country"} and a
+# link as {"url"}. Both are read, and stored the way this app prints them.
+Place = Annotated[str, BeforeValidator(where)]
+
+
+def _urls(links) -> list:
+    links = links if isinstance(links, list) else [links]
+    return [str(x.get("url") or "") if isinstance(x, dict) else x for x in links if x]
+
+
+Links = Annotated[list[str], BeforeValidator(_urls)]
+
+
 class Basics(BaseModel):
     name: str = ""
     label: str = Field(default="", description="Headline / current title")
@@ -195,7 +209,11 @@ class Basics(BaseModel):
         "Never a LinkedIn, Xing or GitHub profile, an employer or a project",
     )
     summary: str = ""
-    location: dict = Field(default_factory=dict)
+    location: dict = Field(
+        default_factory=dict,
+        description='{"address", "postalCode", "city", "region", "country"}, as far as stated',
+    )
+    image: str = Field(default="", description="Leave empty")
     profiles: list[dict] = Field(
         default_factory=list,
         description='LinkedIn, Xing, GitHub and similar, each {"network", "url"}',
@@ -205,10 +223,11 @@ class Basics(BaseModel):
 class WorkEntry(BaseModel):
     name: str = Field(default="", description="Employer")
     position: str = ""
-    location: str = ""
+    location: Place = ""
     startDate: str = Field(default="", description="YYYY-MM if known")
     endDate: str = Field(default="", description="YYYY-MM, or empty if current")
-    summary: str = ""
+    summary: str = Field(
+        default="", description="A paragraph above the bullets, if the resume has one")
     highlights: list[str] = Field(
         default_factory=list,
         description="Every accomplishment bullet, in the resume's own words",
@@ -221,8 +240,10 @@ class EducationEntry(BaseModel):
     studyType: str = ""
     startDate: str = ""
     endDate: str = ""
-    score: str = ""
-    summary: str = ""
+    location: Place = ""
+    score: str = Field(default="", description="Final grade or GPA, as stated")
+    courses: list[str] = Field(default_factory=list)
+    summary: str = Field(default="", description="Thesis or other remarks")
 
 
 class SkillGroup(BaseModel):
@@ -232,8 +253,15 @@ class SkillGroup(BaseModel):
 
 class ProjectEntry(BaseModel):
     name: str = ""
-    description: str = ""
-    url: str = ""
+    description: str = Field(
+        default="",
+        description="What it is, in one line. Never dates or links: they have their own fields",
+    )
+    startDate: str = Field(default="", description="YYYY-MM or YYYY; empty if only one date")
+    endDate: str = Field(default="", description="YYYY-MM or YYYY; a single date goes here")
+    url: str = Field(default="", description="Its main link")
+    links: Links = Field(
+        default_factory=list, description="Every further link: demo, repository, package, paper")
     keywords: list[str] = Field(default_factory=list)
     highlights: list[str] = Field(default_factory=list)
 
@@ -248,6 +276,35 @@ class InterestEntry(BaseModel):
     keywords: list[str] = Field(default_factory=list)
 
 
+class CertificateEntry(BaseModel):
+    name: str = ""
+    issuer: str = ""
+    date: str = Field(default="", description="YYYY-MM or YYYY")
+    url: str = ""
+
+
+class AwardEntry(BaseModel):
+    title: str = ""
+    awarder: str = ""
+    date: str = Field(default="", description="YYYY-MM or YYYY")
+    summary: str = ""
+
+
+class PublicationEntry(BaseModel):
+    name: str = ""
+    publisher: str = ""
+    releaseDate: str = Field(default="", description="YYYY-MM or YYYY")
+    url: str = ""
+
+
+class VolunteerEntry(BaseModel):
+    position: str = ""
+    organization: str = ""
+    startDate: str = ""
+    endDate: str = ""
+    highlights: list[str] = Field(default_factory=list)
+
+
 class ParsedResume(BaseModel):
     basics: Basics = Field(default_factory=Basics)
     work: list[WorkEntry] = Field(default_factory=list)
@@ -257,6 +314,28 @@ class ParsedResume(BaseModel):
     languages: list[LanguageEntry] = Field(default_factory=list)
     interests: list[InterestEntry] = Field(
         default_factory=list, description="Hobbies and interests, only if the resume lists them")
+    certificates: list[CertificateEntry] = Field(default_factory=list)
+    awards: list[AwardEntry] = Field(default_factory=list)
+    publications: list[PublicationEntry] = Field(default_factory=list)
+    volunteer: list[VolunteerEntry] = Field(default_factory=list)
+
+
+def checked(resume: dict) -> dict:
+    """The resume in the parser's shape, keeping what that shape has no field
+    for. A master edited by hand may hold more (`highlightGroups`), and saving
+    it again must not quietly delete that."""
+    return _with_unknown(ParsedResume.model_validate(resume).model_dump(), resume)
+
+
+def _with_unknown(known, given):
+    if isinstance(known, dict) and isinstance(given, dict):
+        return {
+            **{k: _with_unknown(v, given.get(k)) for k, v in known.items()},
+            **{k: v for k, v in given.items() if k not in known},
+        }
+    if isinstance(known, list) and isinstance(given, list) and len(known) == len(given):
+        return [_with_unknown(k, g) for k, g in zip(known, given)]
+    return known
 
 
 PARSE_SYSTEM = """You convert a resume into structured JSON. Transcribe, do \
@@ -264,7 +343,10 @@ not improve: every fact, date, number and bullet must come from the resume \
 text, in its own words where possible. Invent nothing — no metric, tool, \
 title or date that is not stated. Leave a field empty rather than guessing. \
 Keep every work bullet as its own highlight; do not merge or drop any. \
-Dates as YYYY-MM when the month is stated, YYYY when only the year is."""
+Dates as YYYY-MM when the month is stated, YYYY when only the year is. Put \
+every fact in the field made for it: a project's dates and links never go into \
+its description, certificates and awards have lists of their own. A skill with \
+a list in brackets, like "CI/CD (GitHub Actions, GitLab CI)", is one skill."""
 
 
 def parse_resume_text(backend, text: str) -> dict:
@@ -279,7 +361,7 @@ def parse_resume_text(backend, text: str) -> dict:
         except json.JSONDecodeError:
             data = None
         if isinstance(data, dict) and (data.get("basics") or data.get("work")):
-            return ParsedResume.model_validate(data).model_dump()
+            return checked(data)
     parsed = backend.complete(
         PARSE_SYSTEM,
         f"<resume>\n{text[:MAX_TEXT_CHARS]}\n</resume>\n\n"
@@ -353,6 +435,13 @@ def _profile_markdown(resume: dict) -> str:
                 f"- {edu.get('studyType','')} {edu.get('area','')}, "
                 f"{edu.get('institution','')} ({edu.get('endDate','')})"
             )
+    for key, title in (("certificates", "Certificates"), ("awards", "Awards")):
+        if resume.get(key):
+            lines.append(f"\n## {title}")
+            lines += [
+                "- " + ", ".join(str(v) for v in entry.values() if v and isinstance(v, str))
+                for entry in resume[key]
+            ]
     if resume.get("languages"):
         lines.append("\n## Languages")
         lines += [
@@ -457,7 +546,7 @@ def save_resume(config, resume: dict) -> dict:
             "or tailoring has nothing to work from."
         )
     # Validate through the same shape the parser returns.
-    resume = ParsedResume.model_validate(resume).model_dump()
+    resume = checked(resume)
     resume["basics"]["url"] = normal_website(resume["basics"]["url"])
 
     written = []

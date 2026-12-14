@@ -177,12 +177,36 @@
     return '<label class="f">'+label+'<input type="text" id="'+id+'" value="'+
       esc(value||"")+'" placeholder="'+esc(ph||"")+'"></label>';
   }
+  // A hand-written resume may give a place as {city, country}.
+  function place(v){
+    return v&&typeof v==="object"?[v.city,v.region,v.country].filter(Boolean).join(", "):(v||"");
+  }
+  function placeFrom(id,before){return val(id)===place(before)?before:val(id);}
+  // Short entries, typed as one line each: "Name | Issuer | 2025-05".
+  var LISTED={
+    certificates:{title:"Certificates",hint:"Name | Issuer | Date",keys:["name","issuer","date"]},
+    awards:{title:"Awards",hint:"Title | Given by | Date",keys:["title","awarder","date"]},
+    publications:{title:"Publications",hint:"Title | Publisher | Date",keys:["name","publisher","releaseDate"]},
+    volunteer:{title:"Volunteering",hint:"Role | Organisation | Start | End",
+      keys:["position","organization","startDate","endDate"]}
+  };
+  function entryLine(key,x){
+    return LISTED[key].keys.map(function(k){return x[k]||"";}).join(" | ").replace(/( \| )+$/,"");
+  }
+  function entryFrom(key,line,before){
+    // An unchanged line keeps what it does not show, such as a link.
+    var same=before.filter(function(x){return entryLine(key,x)===line;})[0];
+    if(same)return same;
+    var out={},cells=line.split("|");
+    LISTED[key].keys.forEach(function(k,i){out[k]=(cells[i]||"").trim();});
+    return out;
+  }
   function renderForm(){
     var b=resume.basics||{}, loc=b.location||{};
     var html='<div class="grid2">'+
       field("Name","b-name",b.name)+field("Headline / title","b-label",b.label)+
       field("Email","b-email",b.email)+field("Phone","b-phone",b.phone)+
-      field("City","b-city",loc.city)+field("Website","b-url",b.url)+'</div>'+
+      field("City","b-city",loc.city)+field("Country","b-country",loc.country)+field("Website","b-url",b.url)+'</div>'+
       '<label class="f" style="margin-top:12px">Summary'+
       '<textarea id="b-summary" rows="3">'+esc(b.summary||"")+'</textarea></label>';
 
@@ -190,7 +214,9 @@
       return '<div class="entry" data-work="'+i+'"><div class="grid2">'+
         field("Position","w"+i+"-pos",w.position)+field("Company","w"+i+"-name",w.name)+
         field("Start (YYYY-MM)","w"+i+"-start",w.startDate)+
-        field("End (blank = current)","w"+i+"-end",w.endDate)+'</div>'+
+        field("End (blank = current)","w"+i+"-end",w.endDate)+
+        field("Place","w"+i+"-loc",place(w.location))+
+        field("Line above the bullets","w"+i+"-sum",w.summary)+'</div>'+
         '<label class="f" style="margin-top:10px">Highlights — one per line'+
         '<textarea id="w'+i+'-hl">'+esc((w.highlights||[]).join("\n"))+'</textarea></label></div>';
     }).join("");
@@ -199,7 +225,10 @@
       return '<div class="entry"><div class="grid2">'+
         field("Institution","e"+i+"-inst",e.institution)+
         field("Degree","e"+i+"-type",e.studyType)+
-        field("Field","e"+i+"-area",e.area)+field("End","e"+i+"-end",e.endDate)+
+        field("Field","e"+i+"-area",e.area)+field("Place","e"+i+"-loc",place(e.location))+
+        field("Start (YYYY-MM)","e"+i+"-start",e.startDate)+
+        field("End (YYYY-MM)","e"+i+"-end",e.endDate)+
+        field("Grade","e"+i+"-score",e.score)+field("Thesis or remarks","e"+i+"-sum",e.summary)+
         '</div></div>';
     }).join("");
 
@@ -212,7 +241,12 @@
 
     html+="<h2>Projects</h2>"+(resume.projects||[]).map(function(p,i){
       return '<div class="entry"><div class="grid2">'+
-        field("Name","p"+i+"-name",p.name)+field("Link","p"+i+"-url",p.url)+'</div>'+
+        field("Name","p"+i+"-name",p.name)+
+        field("Start (leave empty for a single date)","p"+i+"-start",p.startDate)+
+        field("Date or end (YYYY or YYYY-MM)","p"+i+"-end",p.endDate)+'</div>'+
+        '<label class="f" style="margin-top:10px">Links, one per line'+
+        '<textarea id="p'+i+'-links" rows="2">'+
+        esc([p.url].concat((p.links||[]).map(function(x){return x&&x.url||x;})).filter(Boolean).join("\n"))+'</textarea></label>'+
         '<label class="f" style="margin-top:10px">Description'+
         '<textarea id="p'+i+'-desc" rows="2">'+esc(p.description||"")+'</textarea></label>'+
         '<label class="f" style="margin-top:10px">Highlights — one per line'+
@@ -224,6 +258,13 @@
         field("Language","l"+i+"-lang",l.language)+
         field("Level","l"+i+"-flu",l.fluency)+'</div></div>';
     }).join("");
+
+    Object.keys(LISTED).forEach(function(key){
+      html+='<h2>'+LISTED[key].title+'</h2><div class="entry"><label class="f">One per line, as '+
+        LISTED[key].hint+'. Leave empty to print none.<textarea id="'+key+'" rows="2">'+
+        esc((resume[key]||[]).map(function(x){return entryLine(key,x);}).join("\n"))+
+        '</textarea></label></div>';
+    });
 
     html+='<h2>Interests</h2><div class="entry"><label class="f">One per line. Leave empty to print none.'+
       '<textarea id="interests" rows="4">'+
@@ -242,18 +283,25 @@
     out.basics.email=val("b-email"); out.basics.phone=val("b-phone");
     out.basics.url=val("b-url"); out.basics.summary=val("b-summary");
     out.basics.location=out.basics.location||{}; out.basics.location.city=val("b-city");
+    out.basics.location.country=val("b-country");
     (out.work||[]).forEach(function(w,i){w.position=val("w"+i+"-pos");
       w.name=val("w"+i+"-name");w.startDate=val("w"+i+"-start");
-      w.endDate=val("w"+i+"-end");w.highlights=lines("w"+i+"-hl");});
+      w.endDate=val("w"+i+"-end");w.location=placeFrom("w"+i+"-loc",w.location);
+      w.summary=val("w"+i+"-sum");w.highlights=lines("w"+i+"-hl");});
     (out.education||[]).forEach(function(e,i){e.institution=val("e"+i+"-inst");
-      e.studyType=val("e"+i+"-type");e.area=val("e"+i+"-area");e.endDate=val("e"+i+"-end");});
+      e.studyType=val("e"+i+"-type");e.area=val("e"+i+"-area");e.endDate=val("e"+i+"-end");
+      e.startDate=val("e"+i+"-start");e.location=placeFrom("e"+i+"-loc",e.location);
+      e.score=val("e"+i+"-score");e.summary=val("e"+i+"-sum");});
     (out.skills||[]).forEach(function(s,i){s.name=val("sk"+i+"-name");
       // Not at a comma in brackets: "CI/CD (GitHub Actions, GitLab CI)" is one skill.
       s.keywords=val("sk"+i+"-kw").split(/,(?![^(]*\))/).map(function(x){return x.trim();}).filter(Boolean);});
     (out.projects||[]).forEach(function(p,i){p.name=val("p"+i+"-name");
-      p.url=val("p"+i+"-url");p.description=val("p"+i+"-desc");p.highlights=lines("p"+i+"-hl");});
+      var links=lines("p"+i+"-links");p.url=links[0]||"";p.links=links.slice(1);
+      p.startDate=val("p"+i+"-start");p.endDate=val("p"+i+"-end");p.description=val("p"+i+"-desc");p.highlights=lines("p"+i+"-hl");});
     (out.languages||[]).forEach(function(l,i){l.language=val("l"+i+"-lang");
       l.fluency=val("l"+i+"-flu");});
+    Object.keys(LISTED).forEach(function(key){
+      out[key]=lines(key).map(function(line){return entryFrom(key,line,out[key]||[]);});});
     out.interests=lines("interests").map(function(name){
       return (out.interests||[]).filter(function(x){return x.name===name;})[0]||{name:name};});
     return out;
