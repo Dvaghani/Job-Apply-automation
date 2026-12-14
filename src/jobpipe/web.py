@@ -22,7 +22,8 @@ from flask import (
     Flask, jsonify, redirect, render_template, request, send_file, url_for
 )
 
-from . import db, extapi, settings as settings_mod, tasks
+from . import db, extapi, onboarding, settings as settings_mod, tasks
+from . import writing as writing_mod
 from .config import Config
 from .models import (
     STATUS_APPLIED,
@@ -154,6 +155,8 @@ def create_app(
             f"http://{request.host}", f"https://{request.host}"
         ):
             return jsonify(error="cross-origin request refused"), 403
+        if request.path == "/api/onboarding/parse" and request.files:
+            return None  # multipart resume upload; origin already checked
         if not request.is_json:
             return jsonify(error="expected a JSON body"), 415
         return None
@@ -162,6 +165,8 @@ def create_app(
 
     @app.route("/")
     def dashboard():
+        if getattr(config, "first_run", False) and not onboarding.is_onboarded(config):
+            return redirect(url_for("onboarding_page"))
         return render_template(
             "dashboard.html",
             page="dashboard",
@@ -171,6 +176,49 @@ def create_app(
             extension_dir=str(extapi.Path(__file__).parent / "extension"),
             stats=counts(),
             approved=[_job_json(r) for r in db.by_status(conn(), STATUS_APPROVED)],
+            onboarded=onboarding.is_onboarded(config),
+        )
+
+    @app.route("/onboarding")
+    def onboarding_page():
+        return render_template(
+            "onboarding.html", page="onboarding",
+            backends=onboarding.detect_backends(config),
+            onboarded=onboarding.is_onboarded(config),
+        )
+
+    @app.route("/profile")
+    def profile_page():
+        resume = {}
+        path = extapi.Path(config.resume_path)
+        if path.exists():
+            try:
+                resume = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                resume = {}
+        return render_template(
+            "profile.html", page="profile", resume=resume,
+            onboarded=bool(resume),
+            backends=onboarding.detect_backends(config),
+        )
+
+    @app.route("/cover/<fingerprint>")
+    def cover_editor(fingerprint):
+        row = db.get(conn(), fingerprint)
+        if row is None:
+            return "no such job", 404
+        language = request.args.get("language", "en")
+        if language not in ("en", "de"):
+            language = "en"
+        folder = extapi.job_folder(row)
+        sfx = "" if language == "en" else f".{language}"
+        text = ""
+        if folder and (folder / f"cover-letter{sfx}.md").exists():
+            text = (folder / f"cover-letter{sfx}.md").read_text(encoding="utf-8")
+        return render_template(
+            "cover.html", page="dashboard", job=_job_json(row),
+            cover_text=text, language=language,
+            writing=writing_mod.load(getattr(config, "writing_path", "writing.json")),
         )
 
     @app.route("/settings")
@@ -181,6 +229,9 @@ def create_app(
             groups=settings_mod.grouped(),
             values=settings_mod.read(config.path),
             config_path=str(extapi.Path(config.path).resolve()),
+            writing=writing_mod.load(getattr(config, "writing_path", "writing.json")),
+            tones=writing_mod.TONES,
+            backends=onboarding.detect_backends(config),
         )
 
     @app.route("/review")
@@ -392,6 +443,128 @@ def create_app(
         except tasks.TaskError as exc:
             return jsonify(error=str(exc)), 404
         return jsonify(ok=True)
+
+
+    # -- onboarding / profile / writing / cover letter --------------------
+
+    @app.get("/api/backends")
+    def api_backends():
+        return jsonify(backends=onboarding.detect_backends(config),
+                       onboarded=onboarding.is_onboarded(config))
+
+    @app.post("/api/onboarding/parse")
+    def api_onboarding_parse():
+        backend_id = None
+        text = ""
+        if request.files and "resume" in request.files:
+            upload = request.files["resume"]
+            backend_id = request.form.get("backend")
+            try:
+                text = onboarding.extract_text(upload.filename or "", upload.read())
+            except onboarding.OnboardingError as exc:
+                return jsonify(error=str(exc)), 400
+        else:
+            body = request.get_json(silent=True) or {}
+            text = str(body.get("text") or "")
+            backend_id = body.get("backend")
+        if not text.strip():
+            return jsonify(error="upload a resume file or paste its text"), 400
+        try:
+            backend, chosen = onboarding.backend_for(config, backend_id)
+            resume = onboarding.parse_resume_text(backend, text)
+        except Exception as exc:  # backend missing, signed out, bad reply
+            return jsonify(error=str(exc)), 502
+        return jsonify(ok=True, backend=chosen, resume=resume)
+
+    @app.post("/api/onboarding/save")
+    def api_onboarding_save():
+        body = request.get_json(silent=True) or {}
+        try:
+            result = onboarding.save_resume(config, body.get("resume") or {})
+        except Exception as exc:
+            return jsonify(error=str(exc)), 400
+        config.first_run = False
+        return jsonify(**result)
+
+    @app.get("/api/writing")
+    def api_writing_get():
+        from dataclasses import asdict
+        return jsonify(writing=asdict(writing_mod.load(
+            getattr(config, "writing_path", "writing.json"))),
+            tones=writing_mod.TONES)
+
+    @app.post("/api/writing")
+    def api_writing_save():
+        from dataclasses import asdict
+        body = request.get_json(silent=True) or {}
+        settings = writing_mod.WritingSettings(
+            tone=str(body.get("tone") or "natural"),
+            system_prompt=str(body.get("system_prompt") or ""),
+            system_prompt_scope=str(body.get("system_prompt_scope") or "both"),
+            stories=str(body.get("stories") or ""),
+            stories_scope=str(body.get("stories_scope") or "cover"),
+        )
+        saved = writing_mod.save(
+            getattr(config, "writing_path", "writing.json"), settings)
+        return jsonify(ok=True, writing=asdict(saved))
+
+    def _cover_paths(row, language):
+        folder = extapi.job_folder(row)
+        if folder is None:
+            # Tailoring has not run; the editor still needs somewhere to
+            # save, using the same folder tailoring would choose.
+            from .tailor import output_dir
+            folder = output_dir(config.output_dir, row)
+        sfx = "" if language == "en" else f".{language}"
+        return folder, sfx
+
+    @app.post("/api/cover/<fingerprint>/save")
+    def api_cover_save(fingerprint):
+        from .resume import load as load_resume
+        from .tailor import write_cover_letter
+        row = db.get(conn(), fingerprint)
+        if row is None:
+            return jsonify(error="no such job"), 404
+        body = request.get_json(silent=True) or {}
+        text = str(body.get("text") or "").strip()
+        language = body.get("language") if body.get("language") in ("en", "de") else "en"
+        if not text:
+            return jsonify(error="the cover letter is empty"), 400
+        try:
+            resume = load_resume(config.resume_for(language))
+        except Exception as exc:
+            return jsonify(error=str(exc)), 400
+        folder, _ = _cover_paths(row, language)
+        written = write_cover_letter(folder, resume, text, row, language)
+        if not row["output_dir"]:
+            db.mark_tailored(conn(), fingerprint, str(folder))
+            conn().commit()
+        return jsonify(ok=True, written=[p.name for p in written],
+                       folder=str(folder.resolve()))
+
+    @app.post("/api/cover/<fingerprint>/regenerate")
+    def api_cover_regenerate(fingerprint):
+        from .resume import load as load_resume
+        from .tailor import regenerate_cover_letter
+        row = db.get(conn(), fingerprint)
+        if row is None:
+            return jsonify(error="no such job"), 404
+        body = request.get_json(silent=True) or {}
+        language = body.get("language") if body.get("language") in ("en", "de") else "en"
+        try:
+            resume = load_resume(config.resume_for(language))
+            backend, chosen = onboarding.backend_for(config, body.get("backend"))
+            text = regenerate_cover_letter(
+                backend, resume, row, language,
+                brief=config.load_cover_brief(language),
+                writing=writing_mod.load(
+                    getattr(config, "writing_path", "writing.json")),
+                instruction=str(body.get("instruction") or ""),
+                current=str(body.get("current") or ""),
+            )
+        except Exception as exc:
+            return jsonify(error=str(exc)), 502
+        return jsonify(ok=True, backend=chosen, text=text)
 
     extapi.register(app, config, app.ext_token, conn)
     return app

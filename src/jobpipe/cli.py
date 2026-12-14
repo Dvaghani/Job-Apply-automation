@@ -9,7 +9,7 @@ import webbrowser
 
 from . import applicant as applicant_mod
 from . import autofill, db, doctor, enrich, ingest, portable, score, tailor, web
-from .config import ConfigError, load_config
+from .config import ConfigError, ensure_config, load_config
 from .applicant import ApplicantError
 from .llm import LLMError
 from .models import STATUS_APPLIED, STATUS_APPROVED, manual_job
@@ -526,7 +526,12 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _setup_logging(args.verbose)
     try:
-        config = load_config(args.config)
+        # The web UI must start on a fresh clone and reach onboarding;
+        # every other command still wants a real config.
+        if args.command in ("dashboard", "review"):
+            config = ensure_config(args.config)
+        else:
+            config = load_config(args.config)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

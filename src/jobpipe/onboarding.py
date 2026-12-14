@@ -1,0 +1,385 @@
+"""First run: upload a resume, have a model read it, review, save.
+
+A fresh clone used to be a wall of hand-copied files — config.yaml,
+profile.md, resume.json, applicant.yaml — before the server would even
+start. Now the server starts, detects which AI backends this machine can
+actually reach (Claude CLI, Antigravity/Gemini CLI, Anthropic API key,
+Gemini API key), and walks the user through one upload:
+
+    upload (PDF/DOCX/TXT/MD/JSON) or paste
+      -> extract text
+      -> model converts it to JSON Resume, inventing nothing
+      -> review screen: everything extracted, editable
+      -> save resume.json + profile.md + applicant.yaml
+
+The review step is not decoration. A parser that quietly drops a job or
+misreads a date poisons every tailored document after it, so nothing is
+saved until the user has seen it and pressed Save.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, Field
+
+from . import llm
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_TEXT_CHARS = 60_000
+SUPPORTED = (".pdf", ".docx", ".txt", ".md", ".json")
+
+
+class OnboardingError(RuntimeError):
+    pass
+
+
+# -- which models can this machine reach? ---------------------------------
+
+def detect_backends(config=None) -> list[dict]:
+    """Every backend, whether it looks usable here, and how to fix it.
+
+    Detection is presence, not proof: a CLI on PATH may still be signed
+    out. The parse call is the real test, and its error says so.
+    """
+    current = (getattr(config, "backend", "") or "").lower()
+    out = [
+        {
+            "id": "claude-cli", "label": "Claude (Claude Code CLI)",
+            "available": bool(shutil.which("claude")),
+            "detail": "Runs on a Claude Pro/Max plan. No API key.",
+            "fix": "Install Claude Code and run `claude` once to sign in.",
+        },
+        {
+            "id": "antigravity", "label": "Gemini (Antigravity CLI)",
+            "available": bool(shutil.which("agy")),
+            "detail": "Runs Gemini on a signed-in Google account. No API key.",
+            "fix": "Install the Antigravity CLI and run `agy` once to sign in.",
+        },
+        {
+            "id": "api", "label": "Claude (Anthropic API)",
+            "available": bool(os.environ.get("ANTHROPIC_API_KEY")),
+            "detail": "Needs ANTHROPIC_API_KEY and API credits.",
+            "fix": "Set ANTHROPIC_API_KEY in the environment.",
+        },
+        {
+            "id": "gemini", "label": "Gemini (Google AI API)",
+            "available": bool(
+                os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+            ),
+            "detail": "Needs GEMINI_API_KEY.",
+            "fix": "Set GEMINI_API_KEY in the environment.",
+        },
+    ]
+    for entry in out:
+        entry["selected"] = entry["id"] == current
+    return out
+
+
+def first_available(config=None) -> str | None:
+    for entry in detect_backends(config):
+        if entry["available"]:
+            return entry["id"]
+    return None
+
+
+# -- text extraction -------------------------------------------------------
+
+def extract_text(filename: str, data: bytes) -> str:
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in SUPPORTED:
+        raise OnboardingError(
+            f"Unsupported file type {suffix or '(none)'} — "
+            f"upload one of: {', '.join(SUPPORTED)}"
+        )
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise OnboardingError("That file is over 10 MB — a resume should not be.")
+
+    if suffix == ".pdf":
+        try:
+            from pypdf import PdfReader
+        except ImportError as exc:
+            raise OnboardingError(
+                "PDF support needs pypdf — pip install pypdf, or paste the text."
+            ) from exc
+        try:
+            reader = PdfReader(io.BytesIO(data))
+            text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        except Exception as exc:
+            raise OnboardingError(f"Could not read that PDF: {exc}") from exc
+    elif suffix == ".docx":
+        try:
+            import docx
+        except ImportError as exc:
+            raise OnboardingError(
+                "DOCX support needs python-docx — pip install python-docx, "
+                "or paste the text."
+            ) from exc
+        try:
+            document = docx.Document(io.BytesIO(data))
+            lines = [p.text for p in document.paragraphs]
+            for table in document.tables:
+                for row in table.rows:
+                    lines.append(" | ".join(cell.text for cell in row.cells))
+            text = "\n".join(lines)
+        except Exception as exc:
+            raise OnboardingError(f"Could not read that DOCX: {exc}") from exc
+    else:
+        text = data.decode("utf-8", errors="replace")
+
+    text = text.strip()
+    if len(text) < 80:
+        raise OnboardingError(
+            "Almost no text came out of that file. If it is a scanned PDF, "
+            "paste the resume text instead."
+        )
+    return text[:MAX_TEXT_CHARS]
+
+
+# -- the shape the model must return (JSON Resume) -------------------------
+
+class Basics(BaseModel):
+    name: str = ""
+    label: str = Field(default="", description="Headline / current title")
+    email: str = ""
+    phone: str = ""
+    url: str = ""
+    summary: str = ""
+    location: dict = Field(default_factory=dict)
+    profiles: list[dict] = Field(default_factory=list)
+
+
+class WorkEntry(BaseModel):
+    name: str = Field(default="", description="Employer")
+    position: str = ""
+    location: str = ""
+    startDate: str = Field(default="", description="YYYY-MM if known")
+    endDate: str = Field(default="", description="YYYY-MM, or empty if current")
+    summary: str = ""
+    highlights: list[str] = Field(
+        default_factory=list,
+        description="Every accomplishment bullet, in the resume's own words",
+    )
+
+
+class EducationEntry(BaseModel):
+    institution: str = ""
+    area: str = ""
+    studyType: str = ""
+    startDate: str = ""
+    endDate: str = ""
+    score: str = ""
+    summary: str = ""
+
+
+class SkillGroup(BaseModel):
+    name: str = ""
+    keywords: list[str] = Field(default_factory=list)
+
+
+class ProjectEntry(BaseModel):
+    name: str = ""
+    description: str = ""
+    url: str = ""
+    keywords: list[str] = Field(default_factory=list)
+    highlights: list[str] = Field(default_factory=list)
+
+
+class LanguageEntry(BaseModel):
+    language: str = ""
+    fluency: str = ""
+
+
+class ParsedResume(BaseModel):
+    basics: Basics = Field(default_factory=Basics)
+    work: list[WorkEntry] = Field(default_factory=list)
+    education: list[EducationEntry] = Field(default_factory=list)
+    skills: list[SkillGroup] = Field(default_factory=list)
+    projects: list[ProjectEntry] = Field(default_factory=list)
+    languages: list[LanguageEntry] = Field(default_factory=list)
+
+
+PARSE_SYSTEM = """You convert a resume into structured JSON. Transcribe, do \
+not improve: every fact, date, number and bullet must come from the resume \
+text, in its own words where possible. Invent nothing — no metric, tool, \
+title or date that is not stated. Leave a field empty rather than guessing. \
+Keep every work bullet as its own highlight; do not merge or drop any. \
+Dates as YYYY-MM when the month is stated, YYYY when only the year is."""
+
+
+def parse_resume_text(backend, text: str) -> dict:
+    """Resume text -> JSON Resume dict, via the chosen model backend."""
+    text = (text or "").strip()
+    if len(text) < 80:
+        raise OnboardingError("That is too short to be a resume.")
+    # A JSON Resume upload needs no model at all.
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, dict) and (data.get("basics") or data.get("work")):
+            return ParsedResume.model_validate(data).model_dump()
+    parsed = backend.complete(
+        PARSE_SYSTEM,
+        f"<resume>\n{text[:MAX_TEXT_CHARS]}\n</resume>\n\n"
+        "Convert this resume to the JSON structure.",
+        ParsedResume,
+        max_tokens=12000,
+    )
+    return parsed.model_dump()
+
+
+def backend_for(config, backend_id: str | None):
+    """Build a backend by id, or the config's, or the first one detected."""
+    chosen = (backend_id or "").strip().lower()
+    if not chosen or chosen == "auto":
+        chosen = first_available(config) or (config.backend or "claude-cli")
+    proxy = _ConfigProxy(config, chosen)
+    return llm.build(proxy), chosen
+
+
+class _ConfigProxy:
+    """Config with the backend swapped, without mutating the real one."""
+
+    def __init__(self, config, backend: str):
+        self._config = config
+        self.backend = backend
+
+    def __getattr__(self, name):
+        return getattr(self._config, name)
+
+
+# -- saving: one upload sets up the whole pipeline -------------------------
+
+def _profile_markdown(resume: dict) -> str:
+    basics = resume.get("basics") or {}
+    lines = [f"# {basics.get('name') or 'Candidate'}"]
+    if basics.get("label"):
+        lines.append(f"\n{basics['label']}")
+    if basics.get("summary"):
+        lines.append(f"\n{basics['summary']}")
+    if resume.get("work"):
+        lines.append("\n## Experience")
+        for role in resume["work"]:
+            dates = " – ".join(
+                filter(None, [role.get("startDate"), role.get("endDate") or "Present"])
+            )
+            lines.append(
+                f"\n### {role.get('position','')} — {role.get('name','')} ({dates})"
+            )
+            lines += [f"- {h}" for h in role.get("highlights") or []]
+    if resume.get("projects"):
+        lines.append("\n## Projects")
+        for project in resume["projects"]:
+            lines.append(f"\n### {project.get('name','')}")
+            if project.get("description"):
+                lines.append(project["description"])
+            lines += [f"- {h}" for h in project.get("highlights") or []]
+    if resume.get("skills"):
+        lines.append("\n## Skills")
+        for group in resume["skills"]:
+            keywords = ", ".join(group.get("keywords") or [])
+            lines.append(f"- **{group.get('name','')}**: {keywords}")
+    if resume.get("education"):
+        lines.append("\n## Education")
+        for edu in resume["education"]:
+            lines.append(
+                f"- {edu.get('studyType','')} {edu.get('area','')}, "
+                f"{edu.get('institution','')} ({edu.get('endDate','')})"
+            )
+    if resume.get("languages"):
+        lines.append("\n## Languages")
+        lines += [
+            f"- {lang.get('language','')}: {lang.get('fluency','')}"
+            for lang in resume["languages"]
+        ]
+    lines.append(
+        "\n## Gaps\n\n<!-- Add what you do NOT have (e.g. German level, "
+        "clouds you have not used). Honest gaps make scores better. -->\n"
+    )
+    return "\n".join(lines) + "\n"
+
+
+def _applicant_yaml(resume: dict) -> str:
+    basics = resume.get("basics") or {}
+    name = (basics.get("name") or "").strip()
+    first, _, last = name.partition(" ")
+    location = basics.get("location") or {}
+    city = location.get("city", "") if isinstance(location, dict) else ""
+    region = location.get("region", "") if isinstance(location, dict) else ""
+    country = location.get("countryCode", "") if isinstance(location, dict) else ""
+    profiles = {
+        str(p.get("network", "")).lower(): p.get("url", "")
+        for p in basics.get("profiles") or [] if isinstance(p, dict)
+    }
+    work = resume.get("work") or []
+    fields = {
+        "first_name": first,
+        "last_name": last,
+        "email": basics.get("email", ""),
+        "phone": basics.get("phone", ""),
+        "location": ", ".join(filter(None, [city, region, country])),
+        "city": city,
+        "linkedin": profiles.get("linkedin", ""),
+        "github": profiles.get("github", ""),
+        "portfolio": basics.get("url", ""),
+        "current_company": work[0].get("name", "") if work else "",
+        "current_title": basics.get("label")
+        or (work[0].get("position", "") if work else ""),
+    }
+    fields = {k: v for k, v in fields.items() if v}
+    return yaml.safe_dump(
+        {"fields": fields, "answers": {}, "fill_self_identification": False},
+        sort_keys=False, allow_unicode=True,
+    )
+
+
+def save_resume(config, resume: dict) -> dict:
+    """Write resume.json, profile.md and applicant.yaml. Backs up first.
+
+    An existing master is kept as resume.json.bak — re-uploading must never
+    silently destroy the version every tailored document was built from.
+    """
+    if not isinstance(resume, dict) or not (resume.get("basics") or {}).get("name"):
+        raise OnboardingError("The resume needs at least a name before saving.")
+    if not resume.get("work"):
+        raise OnboardingError(
+            "No work experience in there yet — add at least one role, "
+            "or tailoring has nothing to work from."
+        )
+    # Validate through the same shape the parser returns.
+    resume = ParsedResume.model_validate(resume).model_dump()
+
+    written = []
+    resume_path = Path(config.resume_path)
+    if resume_path.exists():
+        backup = resume_path.with_suffix(resume_path.suffix + ".bak")
+        shutil.copyfile(resume_path, backup)
+        written.append(str(backup))
+    resume_path.parent.mkdir(parents=True, exist_ok=True) \
+        if str(resume_path.parent) not in ("", ".") else None
+    resume_path.write_text(
+        json.dumps(resume, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    written.append(str(resume_path))
+
+    profile_path = Path(config.profile_path)
+    profile_path.write_text(_profile_markdown(resume), encoding="utf-8")
+    written.append(str(profile_path))
+
+    applicant_path = Path(config.applicant_path)
+    if not applicant_path.exists():
+        applicant_path.write_text(_applicant_yaml(resume), encoding="utf-8")
+        written.append(str(applicant_path))
+
+    return {"ok": True, "written": written, "resume": resume}
+
+
+def is_onboarded(config) -> bool:
+    return Path(config.resume_path).exists()

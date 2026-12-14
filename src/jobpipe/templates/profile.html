@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}jobpipe — profile{% endblock %}
+{% block heading %}Profile &amp; resume{% endblock %}
+{% block subtitle %}Your master resume. Every tailored resume and cover letter is built from this — and only this.{% endblock %}
+{% block style %}
+  .who{display:flex;gap:16px;align-items:center}
+  .avatar{width:56px;height:56px;border-radius:16px;background:var(--accent-soft);
+    color:var(--accent);display:grid;place-items:center;font-size:22px;font-weight:750}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .chip{font-size:12.5px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+  #json{width:100%;min-height:440px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+  .err{color:#dc2626;font-size:13.5px}.okmsg{color:var(--good);font-size:13.5px}
+{% endblock %}
+{% block content %}
+{% if not onboarded %}
+<div class="card"><b>No resume yet.</b>
+  <p style="color:var(--muted)">Upload one and the AI will read it, show you
+  what it found, and set everything up.</p>
+  <a class="btn yes" href="{{ url_for('onboarding_page') }}">Upload my resume</a></div>
+{% else %}
+{% set b = resume.basics or {} %}
+<div class="card"><div class="who">
+  <div class="avatar">{{ (b.name or '?')[:1] }}</div>
+  <div><b style="font-size:18px">{{ b.name }}</b>
+    <div style="color:var(--muted)">{{ b.label or '' }}{% if b.email %} · {{ b.email }}{% endif %}{% if b.phone %} · {{ b.phone }}{% endif %}</div>
+    {% if b.summary %}<p style="margin:8px 0 0">{{ b.summary }}</p>{% endif %}
+  </div></div>
+  <div class="chips">
+    {% for s in resume.skills or [] %}{% for k in s.keywords or [] %}<span class="chip">{{ k }}</span>{% endfor %}{% endfor %}
+  </div>
+</div>
+
+<h2>Experience</h2>
+{% for w in resume.work or [] %}
+<div class="card"><b>{{ w.position }}</b> — {{ w.name }}
+  <span style="color:var(--muted);font-size:13px">{{ w.startDate or '' }}{% if w.endDate %} – {{ w.endDate }}{% elif w.startDate %} – Present{% endif %}</span>
+  <ul style="margin:8px 0 0;padding-left:18px">{% for h in w.highlights or [] %}<li>{{ h }}</li>{% endfor %}</ul>
+</div>
+{% endfor %}
+
+{% if resume.projects %}<h2>Projects</h2>
+{% for p in resume.projects %}
+<div class="card"><b>{{ p.name }}</b>{% if p.url %} · <a href="{{ p.url }}">{{ p.url }}</a>{% endif %}
+  {% if p.description %}<p style="margin:6px 0 0">{{ p.description }}</p>{% endif %}
+  <ul style="margin:8px 0 0;padding-left:18px">{% for h in p.highlights or [] %}<li>{{ h }}</li>{% endfor %}</ul></div>
+{% endfor %}{% endif %}
+
+{% if resume.education %}<h2>Education</h2>
+{% for e in resume.education %}
+<div class="card"><b>{{ e.institution }}</b> — {{ e.studyType }} {{ e.area }}
+  <span style="color:var(--muted)">{{ e.endDate or '' }}</span></div>
+{% endfor %}{% endif %}
+
+<h2>Edit</h2>
+<div class="card">
+  <p style="color:var(--muted);font-size:13.5px;margin-top:0">
+    Edit the JSON directly, or <a href="{{ url_for('onboarding_page') }}">upload a new resume</a>
+    to replace it (the old one is backed up).</p>
+  <textarea id="json" spellcheck="false">{{ resume | tojson(indent=2) }}</textarea>
+  <p><button class="yes" id="save">Save changes</button>
+     <span class="okmsg" id="msg"></span> <span class="err" id="err"></span></p>
+</div>
+<script>
+document.getElementById("save").addEventListener("click",function(){
+  var msg=document.getElementById("msg"),err=document.getElementById("err");
+  msg.textContent="";err.textContent="";
+  var data;try{data=JSON.parse(document.getElementById("json").value);}
+  catch(e){err.textContent="Not valid JSON: "+e.message;return;}
+  fetch("/api/onboarding/save",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({resume:data})})
+    .then(function(r){return r.json().then(function(d){
+      if(!r.ok)throw new Error(d.error||("HTTP "+r.status));return d;});})
+    .then(function(){msg.textContent="Saved ✓ — reload to see it above.";})
+    .catch(function(e){err.textContent=e.message;});
+});
+</script>
+{% endif %}
+{% endblock %}

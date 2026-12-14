@@ -71,6 +71,7 @@ SETTINGS: list[Setting] = [
             ("claude-cli", "Claude Code CLI — runs on a Claude Pro/Max plan"),
             ("antigravity", "Antigravity CLI — runs Gemini on a Google account"),
             ("api", "Anthropic API — needs ANTHROPIC_API_KEY and credits"),
+            ("gemini", "Gemini API — needs GEMINI_API_KEY"),
         ),
         default=DEFAULT_BACKEND,
     ),

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 from typing import TypeVar
@@ -313,7 +314,65 @@ class AntigravityCliBackend:
         return answer
 
 
-def build(config) -> ApiBackend | ClaudeCliBackend | AntigravityCliBackend:
+
+class GeminiApiBackend:
+    """Google AI (Gemini) API — needs GEMINI_API_KEY (or GOOGLE_API_KEY)."""
+
+    name = "gemini"
+
+    def __init__(self, model: str, timeout: int = DEFAULT_TIMEOUT):
+        self.model = model or "gemini-2.5-flash"
+        self.timeout = timeout
+        self.api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if not self.api_key:
+            raise LLMError(
+                "GEMINI_API_KEY is not set. Set it, or switch to a CLI "
+                "backend (claude-cli / antigravity) that needs no key."
+            )
+
+    def complete(self, system: str, prompt: str, model_cls: type[T], max_tokens: int = 8000) -> T:
+        import requests
+
+        full_prompt = (
+            f"{system}\n\n---\n\n{prompt}\n\n---\n\n{_schema_instruction(model_cls)}"
+        )
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.model}:generateContent"
+        )
+        try:
+            response = requests.post(
+                url,
+                headers={"x-goog-api-key": self.api_key,
+                         "Content-Type": "application/json"},
+                json={
+                    "contents": [{"parts": [{"text": full_prompt}]}],
+                    "generationConfig": {
+                        "responseMimeType": "application/json",
+                        "maxOutputTokens": max_tokens,
+                    },
+                },
+                timeout=self.timeout,
+            )
+        except requests.RequestException as exc:
+            raise LLMError(f"could not reach the Gemini API: {exc}") from exc
+        if response.status_code != 200:
+            raise LLMError(
+                f"Gemini API returned {response.status_code}: {response.text[:300]}"
+            )
+        try:
+            envelope = response.json()
+            text = envelope["candidates"][0]["content"]["parts"][0]["text"]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise LLMError(f"Gemini API returned an unexpected shape: {exc}") from exc
+        payload = extract_json(text)
+        try:
+            return model_cls.model_validate(payload)
+        except ValidationError as exc:
+            raise LLMError(f"response did not match the expected shape: {exc}") from exc
+
+
+def build(config) -> ApiBackend | ClaudeCliBackend | AntigravityCliBackend | GeminiApiBackend:
     """Construct the backend named in config."""
     backend = (getattr(config, "backend", "") or "api").lower()
     if backend == "api":
@@ -322,6 +381,9 @@ def build(config) -> ApiBackend | ClaudeCliBackend | AntigravityCliBackend:
         return ClaudeCliBackend(config.cli_model, timeout=config.cli_timeout)
     if backend in {"antigravity", "antigravity-cli", "agy"}:
         return AntigravityCliBackend(config.agy_model, timeout=config.agy_timeout)
+    if backend in {"gemini", "gemini-api", "google"}:
+        return GeminiApiBackend(getattr(config, "gemini_model", "gemini-2.5-flash"))
     raise LLMError(
-        f"unknown backend {backend!r} — use 'api', 'claude-cli' or 'antigravity'"
+        f"unknown backend {backend!r} — use 'api', 'claude-cli', "
+        "'antigravity' or 'gemini'"
     )

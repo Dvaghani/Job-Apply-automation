@@ -1,120 +1,215 @@
 {% extends "base.html" %}
-
 {% block title %}jobpipe — settings{% endblock %}
 {% block heading %}Settings{% endblock %}
 {% block subtitle %}
-  What the pipeline searches for and what it throws away.
-  Written to <code>{{ config_path }}</code>.
+  How it writes, which model it uses, where it searches, and what it throws
+  away. Saved to <code>{{ config_path }}</code>.
 {% endblock %}
 
 {% block style %}
-  .group { background: var(--card); border: 1px solid var(--line);
-           border-radius: 10px; margin-bottom: 12px; overflow: hidden; }
-  .group > h3 { margin: 0; padding: 11px 16px; font-size: 13px;
-                border-bottom: 1px solid var(--line);
-                text-transform: uppercase; letter-spacing: 0.06em;
-                color: var(--muted); }
-  .field { padding: 13px 16px; border-bottom: 1px solid var(--line); }
-  .field:last-child { border-bottom: 0; }
-  .field > label { display: block; font-weight: 600; font-size: 13.5px; }
-  .field .help { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
-  .field .control { margin-top: 8px; }
-
-  input[type=text], input[type=number], select {
-    font: inherit; font-size: 13px; padding: 5px 9px; color: var(--fg);
-    background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
-  input[type=text] { width: 100%; max-width: 460px; }
-  select { width: 100%; max-width: 460px; }
-  input[type=number] { width: 110px; }
-  input.bad { border-color: #ef4444; }
-
-  .terms { display: flex; flex-direction: column; gap: 6px; }
-  .term { display: flex; gap: 8px; align-items: center; }
-  .term input { flex: 1; max-width: 360px; }
-  .term .count { font-size: 12px; font-variant-numeric: tabular-nums;
-                 color: var(--muted); min-width: 6.5em; }
-  .term .count.wide { color: var(--mid); }
-  .term .count.none { color: #ef4444; }
-  .term .count.good { color: var(--good); }
-  .term button { padding: 3px 9px; font-size: 12px; }
-
-  .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
-  .chip { font-size: 12px; padding: 2px 8px; border-radius: 999px;
-          border: 1px solid var(--line); color: var(--muted); cursor: pointer;
-          background: var(--bg); }
-  .chip:hover { border-color: var(--accent); color: var(--accent); }
-
-  .bar { position: sticky; bottom: 0; background: var(--bg);
-         border-top: 1px solid var(--line); padding: 12px 2px;
-         display: flex; gap: 10px; align-items: center; margin-top: 18px; }
-  .bar .grow { flex: 1; }
-  #saved { font-size: 13px; }
-  #saved.ok { color: var(--good); }
-  #saved.bad { color: #ef4444; }
+  .jump{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:22px}
+  .jump a{padding:8px 15px;border-radius:999px;border:1px solid var(--line);
+    background:var(--surface);color:var(--muted);text-decoration:none;
+    font-size:13.5px;font-weight:650}
+  .jump a:hover{color:var(--accent);border-color:var(--accent)}
+  .section{background:var(--surface);border:1px solid var(--line);
+    border-radius:var(--radius);box-shadow:var(--shadow);padding:24px;
+    margin-bottom:18px;scroll-margin-top:88px}
+  .section > h2{margin:0 0 4px;font-size:18px}
+  .section > .desc{color:var(--muted);font-size:13.5px;margin-bottom:18px;max-width:720px}
+  .fields{display:grid;grid-template-columns:1fr 1fr;gap:18px 22px}
+  @media(max-width:760px){.fields{grid-template-columns:1fr}}
+  .field{min-width:0}
+  .field.wide{grid-column:1/-1}
+  .field > label{display:block;font-weight:700;font-size:14px;margin-bottom:3px}
+  .field .help{color:var(--muted);font-size:12.5px;line-height:1.45;margin-bottom:8px}
+  .field select,.field input[type=text]{width:100%}
+  .field input[type=number]{width:130px}
+  .field input.bad{border-color:var(--bad)}
+  .terms{display:flex;flex-direction:column;gap:7px}
+  .term{display:flex;gap:8px;align-items:center}
+  .term input{flex:1;min-width:0;min-height:36px;padding:6px 11px}
+  .term .count{font-size:12px;color:var(--muted);min-width:64px}
+  .term .count.wide{color:var(--warn)} .term .count.none{color:var(--bad)}
+  .term .count.good{color:var(--good)}
+  .term button{min-height:34px;padding:0 11px}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+  .chip{font-size:12.5px;font-weight:600;padding:5px 11px;border-radius:999px;
+    border:1px solid var(--line);color:var(--muted);cursor:pointer;background:var(--bg)}
+  .chip:hover{border-color:var(--accent);color:var(--accent)}
+  .scope{display:flex;align-items:center;gap:9px;margin-top:10px;
+    font-size:13.5px;color:var(--muted);font-weight:600}
+  .scope select{min-height:36px;padding:5px 10px}
+  .models{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+  @media(max-width:900px){.models{grid-template-columns:1fr 1fr}}
+  @media(max-width:540px){.models{grid-template-columns:1fr}}
+  .model{border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--bg)}
+  .model b{font-size:13.5px;display:block;margin-bottom:4px}
+  .model p{color:var(--muted);font-size:12.5px;margin:8px 0 0}
+  .savebar{position:sticky;bottom:16px;background:var(--surface);
+    border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);
+    padding:14px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  #saved{font-size:13.5px} #saved.ok{color:var(--good)} #saved.bad{color:var(--bad)}
 {% endblock %}
 
-{% block content %}
-  {% for group, settings in groups %}
-    <div class="group">
-      <h3>{{ group }}</h3>
-      {% for s in settings %}
-        <div class="field" data-key="{{ s.key }}" data-kind="{{ s.kind }}">
-          <label for="f-{{ s.key }}">{{ s.label }}</label>
-          {% if s.help %}<div class="help">{{ s.help }}</div>{% endif %}
-          <div class="control">
-            {% if s.kind == 'list' %}
-              <div class="terms" id="f-{{ s.key }}"></div>
-              <div style="margin-top:7px; display:flex; gap:8px">
-                <button type="button" class="add">Add</button>
-                {% if s.key.endswith('arbeitsagentur.queries') %}
-                  <button type="button" class="probe-all">Probe all</button>
-                {% endif %}
-              </div>
-              {% if s.key.endswith('arbeitsagentur.queries') %}
-                <div class="chips">
-                  {% for t in ['HiL', 'Steuergerät', 'ECU', 'AUTOSAR', 'CAN',
-                               'Testautomatisierung', 'Werkstudent Informatik',
-                               'Embedded Softwareentwickler', 'ADAS',
-                               'Fahrerassistenz', 'Bildverarbeitung'] %}
-                    <span class="chip">{{ t }}</span>
-                  {% endfor %}
-                </div>
-              {% endif %}
-            {% elif s.kind == 'bool' %}
-              <label style="font-weight:400; display:inline-flex; gap:6px; align-items:center">
-                <input type="checkbox" id="f-{{ s.key }}"> enabled
-              </label>
-            {% elif s.kind == 'choice' %}
-              <select id="f-{{ s.key }}">
-                {% for value, label in s.choices %}
-                  <option value="{{ value }}">{{ label }}</option>
-                {% endfor %}
-              </select>
-            {% elif s.kind == 'int' %}
-              <input type="number" id="f-{{ s.key }}"
-                     {% if s.minimum is not none %}min="{{ s.minimum }}"{% endif %}
-                     {% if s.maximum is not none %}max="{{ s.maximum }}"{% endif %}
-                     placeholder="unset">
-            {% else %}
-              <input type="text" id="f-{{ s.key }}" placeholder="{{ s.placeholder }}">
-            {% endif %}
-          </div>
+{% macro render_field(s) %}
+  <div class="field {{ 'wide' if s.kind == 'list' }}"
+       data-key="{{ s.key }}" data-kind="{{ s.kind }}">
+    <label for="f-{{ s.key }}">{{ s.label }}</label>
+    {% if s.help %}<div class="help">{{ s.help }}</div>{% endif %}
+    {% if s.kind == 'list' %}
+      <div class="terms" id="f-{{ s.key }}"></div>
+      <div class="row" style="margin-top:9px">
+        <button type="button" class="add small">+ Add</button>
+        {% if s.key.endswith('arbeitsagentur.queries') %}
+          <button type="button" class="probe-all small">Probe all</button>
+        {% endif %}
+      </div>
+      {% if s.key.endswith('arbeitsagentur.queries') %}
+        <div class="chips">
+          {% for t in ['HiL','Steuergerät','ECU','AUTOSAR','CAN',
+                       'Testautomatisierung','Embedded Softwareentwickler',
+                       'ADAS','Bildverarbeitung','Python Entwickler'] %}
+            <span class="chip">{{ t }}</span>
+          {% endfor %}
         </div>
+      {% endif %}
+    {% elif s.kind == 'bool' %}
+      <label class="row" style="font-weight:550;cursor:pointer">
+        <input type="checkbox" id="f-{{ s.key }}"> Enabled</label>
+    {% elif s.kind == 'choice' %}
+      <select id="f-{{ s.key }}">
+        {% for value, label in s.choices %}
+          <option value="{{ value }}">{{ label }}</option>
+        {% endfor %}
+      </select>
+    {% elif s.kind == 'int' %}
+      <input type="number" id="f-{{ s.key }}"
+        {% if s.minimum is not none %}min="{{ s.minimum }}"{% endif %}
+        {% if s.maximum is not none %}max="{{ s.maximum }}"{% endif %}
+        placeholder="Any">
+    {% else %}
+      <input type="text" id="f-{{ s.key }}" placeholder="{{ s.placeholder }}">
+    {% endif %}
+  </div>
+{% endmacro %}
+
+{% block content %}
+  <div class="jump">
+    <a href="#writing">Writing style</a>
+    <a href="#model">AI model</a>
+    <a href="#search">Job search</a>
+    <a href="#filters">Filters</a>
+  </div>
+
+  <!-- Writing style -->
+  <section class="section" id="writing">
+    <h2>Writing style</h2>
+    <p class="desc">How generated resumes and cover letters sound. The default
+      already writes like a person — plain, specific, no “I am excited to
+      apply”. Everything here is optional; add only what makes it sound
+      more like you.</p>
+    <div class="fields">
+      <div class="field">
+        <label for="w-tone">Tone</label>
+        <div class="help">The overall voice of generated documents.</div>
+        <select id="w-tone">
+          {% for value, label in tones.items() %}
+          <option value="{{ value }}" {{ 'selected' if writing.tone == value }}>
+            {{ value | capitalize }} — {{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field"></div>
+      <div class="field wide">
+        <label for="w-prompt">Your system prompt</label>
+        <div class="help">Standing instructions in your own words, e.g.
+          “Short sentences. Never say passionate. Mention I am based in
+          Chemnitz and open to relocation.”</div>
+        <textarea id="w-prompt" rows="3"
+          placeholder="Leave empty to use the built-in human tone.">{{ writing.system_prompt }}</textarea>
+        <div class="scope">Applies to
+          <select id="w-prompt-scope">
+            <option value="both" {{ 'selected' if writing.system_prompt_scope=='both' }}>Cover letter and resume</option>
+            <option value="cover" {{ 'selected' if writing.system_prompt_scope=='cover' }}>Cover letter only</option>
+            <option value="resume" {{ 'selected' if writing.system_prompt_scope=='resume' }}>Resume only</option>
+          </select></div>
+      </div>
+      <div class="field wide">
+        <label for="w-stories">Your stories</label>
+        <div class="help">Real anecdotes in your own words — a bug you hunted,
+          a thing you built, why you switched fields. The AI may retell at
+          most one per document, only where it fits the posting. Nobody else
+          has your stories; that is what stops a letter sounding robotic.</div>
+        <textarea id="w-stories" rows="5"
+          placeholder="e.g. On the HiL bench, a camera test kept failing only on Fridays…">{{ writing.stories }}</textarea>
+        <div class="scope">Use in
+          <select id="w-stories-scope">
+            <option value="cover" {{ 'selected' if writing.stories_scope=='cover' }}>Cover letter only</option>
+            <option value="both" {{ 'selected' if writing.stories_scope=='both' }}>Cover letter and resume</option>
+            <option value="resume" {{ 'selected' if writing.stories_scope=='resume' }}>Resume only</option>
+          </select></div>
+      </div>
+    </div>
+    <div class="row" style="margin-top:18px">
+      <button type="button" class="yes" id="w-save">Save writing style</button>
+      <span id="w-saved" class="small"></span>
+      <span class="muted small">Applies to the next tailor / regenerate — no restart.</span>
+    </div>
+  </section>
+
+  <!-- Model + review -->
+  <section class="section" id="model">
+    <h2>AI model</h2>
+    <p class="desc">Which model scores and tailors, and how strict the
+      review queue is.</p>
+    <div class="models" style="margin-bottom:20px">
+      {% for b in backends %}
+      <div class="model"><b>{{ b.label }}</b>
+        <span class="pill {{ 'good' if b.available }}">{{ 'found' if b.available else 'not found' }}</span>
+        <p>{{ b.detail if b.available else b.fix }}</p></div>
       {% endfor %}
     </div>
-  {% endfor %}
+    <div class="fields">
+      {% for group, settings in groups if group in ('Model', 'Review') %}
+        {% for s in settings %}{{ render_field(s) }}{% endfor %}
+      {% endfor %}
+    </div>
+  </section>
 
-  <div class="bar">
-    <button class="yes" id="save">Save</button>
+  <!-- Job search sources -->
+  <section class="section" id="search">
+    <h2>Job search</h2>
+    <p class="desc">Where jobs come from. Keep search terms short — one or two
+      words — and let the fit scorer do the judging. Probe shows how many
+      jobs a term really matches.</p>
+    {% for group, settings in groups if group not in ('Model', 'Review', 'Filters') %}
+      <h3 style="margin:22px 0 12px">{{ group }}</h3>
+      <div class="fields">
+        {% for s in settings %}{{ render_field(s) }}{% endfor %}
+      </div>
+    {% endfor %}
+  </section>
+
+  <!-- Simple filters -->
+  <section class="section" id="filters">
+    <h2>Filters</h2>
+    <p class="desc">Simple rules applied before any AI call — every job they
+      reject is money saved. Leave a filter empty to skip it.</p>
+    <div class="fields">
+      {% for group, settings in groups if group == 'Filters' %}
+        {% for s in settings %}{{ render_field(s) }}{% endfor %}
+      {% endfor %}
+    </div>
+  </section>
+
+  <div class="savebar">
+    <button class="yes" id="save">Save settings</button>
     <button id="revert">Undo changes</button>
     <span id="saved"></span>
-    <span class="grow"></span>
+    <span class="muted small" style="margin-left:auto">
+      Model and search changes apply after restarting the dashboard.</span>
   </div>
-  <p class="help" style="color:var(--muted); font-size:13px">
-    Probe counts come from Bundesagentur, which is free to query. Adzuna is
-    not probed here — it bills against a small monthly allowance.
-    The previous config is kept as <code>config.yaml.bak</code>.
-  </p>
 {% endblock %}
 
 {% block script %}
@@ -318,6 +413,21 @@
   });
 
   render(current);
+
+  document.getElementById("w-save").addEventListener("click", function () {
+    var out = document.getElementById("w-saved");
+    out.textContent = "Saving…";
+    post("/api/writing", {
+      tone: document.getElementById("w-tone").value,
+      system_prompt: document.getElementById("w-prompt").value,
+      system_prompt_scope: document.getElementById("w-prompt-scope").value,
+      stories: document.getElementById("w-stories").value,
+      stories_scope: document.getElementById("w-stories-scope").value
+    }).then(function () {
+      out.textContent = "Saved — next generated letter/resume follows it.";
+      out.className = "ok";
+    }).catch(function (e) { out.textContent = e.message; out.className = "bad"; });
+  });
 })();
 </script>
 {% endblock %}
