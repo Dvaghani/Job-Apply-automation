@@ -1,0 +1,285 @@
+{% extends "base.html" %}
+{% block title %}jobpipe — upload your resume{% endblock %}
+{% block heading %}Welcome — let's set you up{% endblock %}
+{% block subtitle %}
+  Upload your resume once. The AI reads it, shows you everything it found,
+  and only saves after you check it. That one upload powers scoring,
+  tailored resumes and cover letters.
+{% endblock %}
+
+{% block style %}
+  .steps { display:flex; gap:8px; margin-bottom:18px; flex-wrap:wrap; }
+  .step { font-size:12.5px; font-weight:650; color:var(--muted);
+          border:1px solid var(--line); border-radius:999px; padding:5px 12px;
+          background:var(--surface); }
+  .step.on { color:var(--accent); border-color:var(--accent); background:var(--accent-soft); }
+  .drop { border:2px dashed var(--line); border-radius:var(--radius);
+          padding:44px 20px; text-align:center; background:var(--bg); cursor:pointer; }
+  .drop:hover, .drop.over { border-color:var(--accent); background:var(--accent-soft); }
+  .drop b { font-size:17px; } .drop p { color:var(--muted); margin:6px 0 0; font-size:13px; }
+  .models { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:14px 0; }
+  @media (max-width:700px){ .models{grid-template-columns:1fr;} }
+  .model { border:1px solid var(--line); border-radius:12px; padding:15px 16px;
+           background:var(--surface); cursor:pointer; text-align:left; }
+  .model.sel { border-color:var(--accent); background:var(--accent-soft); }
+  .model.off { opacity:.55; cursor:default; }
+  .model b { font-size:14px; } .model p { margin:3px 0 0; color:var(--muted); font-size:12.5px; }
+  .badge { float:right; font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; }
+  .badge.ok { color:var(--good); border:1px solid var(--good); }
+  .badge.no { color:var(--muted); border:1px solid var(--line); }
+  .err { color:#dc2626; font-size:13.5px; margin-top:10px; min-height:1em; }
+  .okmsg { color:var(--good); font-size:13.5px; margin-top:10px; }
+  details { margin-top:14px; } summary { cursor:pointer; color:var(--accent); font-weight:600; font-size:13.5px; }
+  textarea.wide { width:100%; min-height:150px; margin-top:10px; }
+  .entry { border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:10px; background:var(--bg); }
+  .entry textarea { width:100%; min-height:84px; }
+  .tabs { display:flex; gap:6px; margin:14px 0; }
+  .tabs button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  #json-view { width:100%; min-height:420px; font-family:ui-monospace,Menlo,monospace; font-size:12.5px; }
+  .spin { display:inline-block; width:14px; height:14px; border:2px solid var(--line);
+          border-top-color:var(--accent); border-radius:50%; animation:sp 0.8s linear infinite;
+          vertical-align:-2px; margin-right:7px; }
+  @keyframes sp { to { transform: rotate(360deg); } }
+{% endblock %}
+
+{% block content %}
+<div class="steps">
+  <span class="step on" id="s1">1 · Upload resume</span>
+  <span class="step" id="s2">2 · AI reads it</span>
+  <span class="step" id="s3">3 · Check &amp; edit</span>
+  <span class="step" id="s4">4 · Done</span>
+</div>
+
+{% if onboarded %}
+<div class="card">You already have a saved resume. Uploading a new one replaces it
+  (the old one is kept as <code>resume.json.bak</code>), or
+  <a href="{{ url_for('profile_page') }}">view your profile</a>.</div>
+{% endif %}
+
+<div class="card" id="upload-card">
+  <h2 style="margin-top:0">Your AI model</h2>
+  <p style="color:var(--muted);font-size:13.5px;margin:0">
+    Detected on this machine. Pick the one that should read your resume —
+    Claude or Gemini, CLI or API key.</p>
+  <div class="models" id="models"></div>
+
+  <div class="drop" id="drop">
+    <b>Drop your resume here, or click to choose</b>
+    <p>PDF, DOCX, TXT, Markdown or JSON · max 10 MB · stays on this machine</p>
+    <input type="file" id="file" accept=".pdf,.docx,.txt,.md,.json" hidden>
+  </div>
+  <details>
+    <summary>No file handy? Paste the resume text instead</summary>
+    <textarea class="wide" id="paste" placeholder="Paste your whole resume…"></textarea>
+    <p><button class="yes" id="parse-paste">Read pasted text</button></p>
+  </details>
+  <div class="err" id="error"></div>
+  <div class="okmsg" id="status"></div>
+</div>
+
+<div class="card" id="review-card" hidden>
+  <h2 style="margin-top:0">Here's what the AI found — check it</h2>
+  <p style="color:var(--muted);font-size:13.5px">
+    Fix anything wrong. This becomes your master resume: every tailored
+    resume and cover letter is built from exactly this, and nothing is
+    invented beyond it.</p>
+  <div class="tabs">
+    <button id="tab-form" class="on" type="button">Form</button>
+    <button id="tab-json" type="button">JSON</button>
+  </div>
+  <div id="form-view"></div>
+  <textarea id="json-view" hidden spellcheck="false"></textarea>
+  <p style="margin-top:16px">
+    <button class="yes" id="save">Save my profile</button>
+    <span class="okmsg" id="save-msg"></span>
+  </p>
+</div>
+{% endblock %}
+
+{% block script %}
+<script>
+(function () {
+  "use strict";
+  var BACKENDS = {{ backends | tojson }};
+  var selected = null, resume = null, jsonMode = false;
+  var err = document.getElementById("error"), status = document.getElementById("status");
+
+  function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
+  function step(n){[1,2,3,4].forEach(function(i){
+    document.getElementById("s"+i).className="step"+(i<=n?" on":"");});}
+
+  // -- model picker --
+  var models = document.getElementById("models");
+  function renderModels(){
+    models.innerHTML = BACKENDS.map(function(b){
+      return '<div class="model'+(b.available?"":" off")+(selected===b.id?" sel":"")+
+        '" data-id="'+b.id+'"><span class="badge '+(b.available?"ok":"no")+'">'+
+        (b.available?"found":"not found")+'</span><b>'+esc(b.label)+'</b><p>'+
+        esc(b.available?b.detail:b.fix)+'</p></div>';
+    }).join("");
+    models.querySelectorAll(".model").forEach(function(el){
+      el.addEventListener("click",function(){
+        var b=BACKENDS.filter(function(x){return x.id===el.dataset.id;})[0];
+        if(!b.available){err.textContent=b.label+": "+b.fix;return;}
+        selected=b.id; err.textContent=""; renderModels();
+      });
+    });
+  }
+  var first = BACKENDS.filter(function(b){return b.selected&&b.available;})[0]
+           || BACKENDS.filter(function(b){return b.available;})[0];
+  selected = first ? first.id : null;
+  renderModels();
+  if(!selected) err.textContent =
+    "No AI model found on this machine yet. Install Claude Code or the " +
+    "Antigravity CLI and sign in once, or set ANTHROPIC_API_KEY / " +
+    "GEMINI_API_KEY, then reload. A JSON Resume file works without a model.";
+
+  // -- upload / parse --
+  var drop=document.getElementById("drop"), file=document.getElementById("file");
+  drop.addEventListener("click",function(){file.click();});
+  ["dragover","dragleave","drop"].forEach(function(ev){
+    drop.addEventListener(ev,function(e){e.preventDefault();
+      drop.className="drop"+(ev==="dragover"?" over":"");
+      if(ev==="drop"&&e.dataTransfer.files.length) parseFile(e.dataTransfer.files[0]);
+    });});
+  file.addEventListener("change",function(){if(file.files.length)parseFile(file.files[0]);});
+
+  function busy(msg){step(2);status.innerHTML='<span class="spin"></span>'+esc(msg);err.textContent="";}
+  function fail(e){status.textContent="";err.textContent=e.message||String(e);step(1);}
+
+  function parseFile(f){
+    busy("Reading "+f.name+" with "+(selected||"the model")+" — this can take a minute…");
+    var fd=new FormData(); fd.append("resume",f);
+    if(selected)fd.append("backend",selected);
+    fetch("/api/onboarding/parse",{method:"POST",body:fd})
+      .then(handle).catch(fail);
+  }
+  document.getElementById("parse-paste").addEventListener("click",function(){
+    busy("Reading your resume — this can take a minute…");
+    fetch("/api/onboarding/parse",{method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({text:document.getElementById("paste").value,backend:selected})})
+      .then(handle).catch(fail);
+  });
+  function handle(r){
+    return r.json().then(function(d){
+      if(!r.ok)throw new Error(d.error||("HTTP "+r.status));
+      resume=d.resume; status.textContent="Read with "+d.backend+". Check it below.";
+      step(3); renderForm();
+      document.getElementById("review-card").hidden=false;
+      document.getElementById("review-card").scrollIntoView({behavior:"smooth"});
+    });
+  }
+
+  // -- review form --
+  function field(label,id,value,ph){
+    return '<label class="f">'+label+'<input type="text" id="'+id+'" value="'+
+      esc(value||"")+'" placeholder="'+esc(ph||"")+'"></label>';
+  }
+  function renderForm(){
+    var b=resume.basics||{}, loc=b.location||{};
+    var html='<div class="grid2">'+
+      field("Name","b-name",b.name)+field("Headline / title","b-label",b.label)+
+      field("Email","b-email",b.email)+field("Phone","b-phone",b.phone)+
+      field("City","b-city",loc.city)+field("Website","b-url",b.url)+'</div>'+
+      '<label class="f" style="margin-top:12px">Summary'+
+      '<textarea id="b-summary" rows="3">'+esc(b.summary||"")+'</textarea></label>';
+
+    html+="<h2>Experience</h2>"+(resume.work||[]).map(function(w,i){
+      return '<div class="entry" data-work="'+i+'"><div class="grid2">'+
+        field("Position","w"+i+"-pos",w.position)+field("Company","w"+i+"-name",w.name)+
+        field("Start (YYYY-MM)","w"+i+"-start",w.startDate)+
+        field("End (blank = current)","w"+i+"-end",w.endDate)+'</div>'+
+        '<label class="f" style="margin-top:10px">Highlights — one per line'+
+        '<textarea id="w'+i+'-hl">'+esc((w.highlights||[]).join("\n"))+'</textarea></label></div>';
+    }).join("");
+
+    html+="<h2>Education</h2>"+(resume.education||[]).map(function(e,i){
+      return '<div class="entry"><div class="grid2">'+
+        field("Institution","e"+i+"-inst",e.institution)+
+        field("Degree","e"+i+"-type",e.studyType)+
+        field("Field","e"+i+"-area",e.area)+field("End","e"+i+"-end",e.endDate)+
+        '</div></div>';
+    }).join("");
+
+    html+="<h2>Skills</h2>"+(resume.skills||[]).map(function(s,i){
+      return '<div class="entry"><div class="grid2">'+
+        field("Group","sk"+i+"-name",s.name)+
+        field("Keywords (comma separated)","sk"+i+"-kw",(s.keywords||[]).join(", "))+
+        '</div></div>';
+    }).join("");
+
+    html+="<h2>Projects</h2>"+(resume.projects||[]).map(function(p,i){
+      return '<div class="entry"><div class="grid2">'+
+        field("Name","p"+i+"-name",p.name)+field("Link","p"+i+"-url",p.url)+'</div>'+
+        '<label class="f" style="margin-top:10px">Description'+
+        '<textarea id="p'+i+'-desc" rows="2">'+esc(p.description||"")+'</textarea></label>'+
+        '<label class="f" style="margin-top:10px">Highlights — one per line'+
+        '<textarea id="p'+i+'-hl">'+esc((p.highlights||[]).join("\n"))+'</textarea></label></div>';
+    }).join("");
+
+    html+="<h2>Languages</h2>"+(resume.languages||[]).map(function(l,i){
+      return '<div class="entry"><div class="grid2">'+
+        field("Language","l"+i+"-lang",l.language)+
+        field("Level","l"+i+"-flu",l.fluency)+'</div></div>';
+    }).join("");
+
+    document.getElementById("form-view").innerHTML=html;
+    document.getElementById("json-view").value=JSON.stringify(resume,null,2);
+  }
+  function val(id){var el=document.getElementById(id);return el?el.value.trim():"";}
+  function lines(id){return val(id).split("\n").map(function(x){return x.trim();}).filter(Boolean);}
+  function collect(){
+    if(jsonMode) return JSON.parse(document.getElementById("json-view").value);
+    var out=JSON.parse(JSON.stringify(resume));
+    out.basics=out.basics||{};
+    out.basics.name=val("b-name"); out.basics.label=val("b-label");
+    out.basics.email=val("b-email"); out.basics.phone=val("b-phone");
+    out.basics.url=val("b-url"); out.basics.summary=val("b-summary");
+    out.basics.location=out.basics.location||{}; out.basics.location.city=val("b-city");
+    (out.work||[]).forEach(function(w,i){w.position=val("w"+i+"-pos");
+      w.name=val("w"+i+"-name");w.startDate=val("w"+i+"-start");
+      w.endDate=val("w"+i+"-end");w.highlights=lines("w"+i+"-hl");});
+    (out.education||[]).forEach(function(e,i){e.institution=val("e"+i+"-inst");
+      e.studyType=val("e"+i+"-type");e.area=val("e"+i+"-area");e.endDate=val("e"+i+"-end");});
+    (out.skills||[]).forEach(function(s,i){s.name=val("sk"+i+"-name");
+      s.keywords=val("sk"+i+"-kw").split(",").map(function(x){return x.trim();}).filter(Boolean);});
+    (out.projects||[]).forEach(function(p,i){p.name=val("p"+i+"-name");
+      p.url=val("p"+i+"-url");p.description=val("p"+i+"-desc");p.highlights=lines("p"+i+"-hl");});
+    (out.languages||[]).forEach(function(l,i){l.language=val("l"+i+"-lang");
+      l.fluency=val("l"+i+"-flu");});
+    return out;
+  }
+  document.getElementById("tab-form").addEventListener("click",function(){
+    if(jsonMode){try{resume=JSON.parse(document.getElementById("json-view").value);
+      renderForm();}catch(e){err.textContent="JSON is not valid: "+e.message;return;}}
+    jsonMode=false;
+    document.getElementById("form-view").hidden=false;
+    document.getElementById("json-view").hidden=true;
+    this.className="on";document.getElementById("tab-json").className="";
+  });
+  document.getElementById("tab-json").addEventListener("click",function(){
+    if(!jsonMode){resume=collect();
+      document.getElementById("json-view").value=JSON.stringify(resume,null,2);}
+    jsonMode=true;
+    document.getElementById("form-view").hidden=true;
+    document.getElementById("json-view").hidden=false;
+    this.className="on";document.getElementById("tab-form").className="";
+  });
+
+  document.getElementById("save").addEventListener("click",function(){
+    var msg=document.getElementById("save-msg"); msg.textContent="Saving…";
+    var data; try{data=collect();}catch(e){msg.textContent="";err.textContent=e.message;return;}
+    fetch("/api/onboarding/save",{method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({resume:data})})
+      .then(function(r){return r.json().then(function(d){
+        if(!r.ok)throw new Error(d.error||("HTTP "+r.status)); return d;});})
+      .then(function(d){step(4);
+        msg.innerHTML='Saved ✓ — <a href="/">go to your dashboard</a>';})
+      .catch(function(e){msg.textContent="";err.textContent=e.message;});
+  });
+})();
+</script>
+{% endblock %}

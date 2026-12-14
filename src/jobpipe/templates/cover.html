@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}jobpipe — cover letter{% endblock %}
+{% block heading %}Cover letter{% endblock %}
+{% block subtitle %}{{ job.title }} — {{ job.company }}{% if job.location %} · {{ job.location }}{% endif %}
+  · <a href="/">back to dashboard</a>{% endblock %}
+{% block style %}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+  @media(max-width:860px){.cols{grid-template-columns:1fr}}
+  #text{width:100%;min-height:560px;font-size:15px;line-height:1.65;padding:20px}
+  .preview{background:#fff;color:#1a1a1a;border:1px solid var(--line);
+    border-radius:var(--radius);padding:36px 40px;min-height:560px;
+    font:15px/1.65 Georgia,serif;white-space:pre-wrap;box-shadow:var(--shadow)}
+  .bar{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin:0 0 16px}
+  .bar input[type=text]{flex:1;min-width:220px}
+  .err{color:#dc2626;font-size:13.5px}.okmsg{color:var(--good);font-size:13.5px}
+  .count{color:var(--muted);font-size:12.5px}
+{% endblock %}
+{% block content %}
+<div class="bar">
+  <label class="f">Language
+    <select id="language">
+      <option value="en" {{ 'selected' if language=='en' }}>English</option>
+      <option value="de" {{ 'selected' if language=='de' }}>Deutsch</option>
+    </select></label>
+  <span class="count" id="count"></span>
+  <span style="flex:1"></span>
+  <a class="btn" href="/doc/{{ job.fingerprint }}/cover-letter{{ '.de' if language=='de' }}.pdf" target="_blank">PDF</a>
+  <button class="yes" id="save">Save</button>
+</div>
+
+<div class="cols">
+  <div>
+    <textarea id="text" placeholder="No cover letter yet — write one, or ask the AI below.">{{ cover_text }}</textarea>
+    <div class="bar">
+      <input type="text" id="instruction"
+        placeholder="Tell the AI: shorter, warmer, mention the Jetson work…">
+      <button id="regen">Regenerate with AI</button>
+    </div>
+    <p class="count">Regeneration follows your
+      <a href="{{ url_for('settings') }}">writing settings</a> — tone
+      ({{ writing.tone }}), your system prompt and your stories, each scoped
+      to cover letter / resume / both. Nothing is saved until you press Save.</p>
+    <div class="okmsg" id="msg"></div><div class="err" id="err"></div>
+  </div>
+  <div class="preview" id="preview"></div>
+</div>
+{% endblock %}
+{% block script %}
+<script>
+(function(){
+  "use strict";
+  var FP={{ job.fingerprint | tojson }};
+  var text=document.getElementById("text"),preview=document.getElementById("preview"),
+      count=document.getElementById("count"),msg=document.getElementById("msg"),
+      err=document.getElementById("err"),lang=document.getElementById("language");
+  function render(){
+    preview.textContent=text.value||"Your letter will appear here.";
+    var words=text.value.trim()?text.value.trim().split(/\s+/).length:0;
+    count.textContent=words+" words"+(words&&words<150?" — a bit short":
+      words>300?" — a bit long":"");
+  }
+  text.addEventListener("input",render);render();
+  lang.addEventListener("change",function(){
+    location.href="/cover/"+FP+"?language="+lang.value;});
+  function post(url,body){
+    return fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(body)}).then(function(r){
+        return r.json().then(function(d){
+          if(!r.ok)throw new Error(d.error||("HTTP "+r.status));return d;});});
+  }
+  document.getElementById("save").addEventListener("click",function(){
+    msg.textContent="Saving…";err.textContent="";
+    post("/api/cover/"+FP+"/save",{text:text.value,language:lang.value})
+      .then(function(d){msg.textContent="Saved ✓ ("+d.written.join(", ")+") in "+d.folder;})
+      .catch(function(e){msg.textContent="";err.textContent=e.message;});
+  });
+  document.getElementById("regen").addEventListener("click",function(){
+    var btn=this;btn.disabled=true;msg.textContent="Writing…";err.textContent="";
+    post("/api/cover/"+FP+"/regenerate",{
+        instruction:document.getElementById("instruction").value,
+        current:text.value,language:lang.value})
+      .then(function(d){text.value=d.text;render();
+        msg.textContent="Rewritten with "+d.backend+" — edit freely, then Save.";})
+      .catch(function(e){msg.textContent="";err.textContent=e.message;})
+      .then(function(){btn.disabled=false;});
+  });
+})();
+</script>
+{% endblock %}

@@ -37,7 +37,23 @@ ingest (Bundesagentur/Arbeitnow/GermanTechJobs/ATS feeds/Adzuna)
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
+jobpipe dashboard --open
+```
 
+That is the whole setup. On a fresh clone the server creates `config.yaml`
+itself and opens **onboarding**: it detects which AI models this machine can
+reach (Claude Code CLI, Antigravity/Gemini CLI, `ANTHROPIC_API_KEY`,
+`GEMINI_API_KEY`), you upload your resume (PDF, DOCX, TXT, Markdown or
+JSON — or paste the text), the model converts it to JSON, and a review
+screen shows everything it extracted for you to check and edit before
+anything is saved. Saving writes `resume.json` (the master every tailored
+document is built from), `profile.md` (for scoring) and `applicant.yaml`
+(for autofill). Re-uploading later from **Profile & resume** replaces the
+master and keeps the old one as `resume.json.bak`.
+
+The manual route still works if you prefer it:
+
+```bash
 cp config.example.yaml config.yaml     # your watchlist and filters
 cp profile.example.md  profile.md      # your background, for scoring
 cp resume.example.json resume.json     # your master resume, for tailoring
@@ -616,6 +632,29 @@ and upload by hand.
 
 If Playwright's bundled Chromium doesn't suit, point `JOBPIPE_CHROMIUM` at
 any Chrome or Chromium binary.
+
+## Writing style, and editing the cover letter
+
+Generated letters used to sound generated. Two things fix that, both in
+**Settings → Writing style**, neither required:
+
+- **Tone + your system prompt.** The built-in default already bans the
+  stock phrases ("I am excited to apply", "dynamic team", "hit the ground
+  running") and asks for plain, specific, human sentences — no input
+  needed. Add your own standing instructions on top ("short sentences,
+  never say passionate") and choose where they apply: **cover letter only,
+  resume only, or both**. The scope is stated to the model, so a letter
+  rule does not leak into resume bullets.
+- **Your stories.** Real anecdotes in your own words. The model may retell
+  at most one per document, only where it fits the posting, in the scope
+  you chose. Nobody else has your stories; that is what makes a letter
+  sound like you.
+
+Every approved job also has an **Edit cover letter** page: edit the text
+with a live preview and word count, save (HTML/PDF regenerate from the
+same code tailoring uses), or **Regenerate with AI** with a one-off
+instruction ("shorter", "mention the Jetson work"). Regeneration follows
+the writing settings above and saves nothing until you press Save.
 
 ## Configuration
 

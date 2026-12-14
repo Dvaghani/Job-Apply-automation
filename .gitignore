@@ -42,6 +42,8 @@ WHERE-THIS-CAME-FROM.txt
 profile.md.bak
 # Personal cover-letter facts
 cover_letter_brief*.md
+# Tone / system prompt / stories from Settings — personal.
+writing.json
 # The pre-FlowCV headshot.
 photo.pre-flowcv.jpg
 # Signing key and certificate — a local secret, never shared.

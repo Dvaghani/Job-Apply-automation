@@ -20,7 +20,8 @@ DEFAULT_MODEL = "claude-opus-5"
 # Claude Code CLI; "antigravity" runs Gemini on a Google account via the
 # Antigravity CLI; "api" needs ANTHROPIC_API_KEY and separate API credits.
 DEFAULT_BACKEND = "api"
-BACKENDS = ("claude-cli", "antigravity", "api")
+BACKENDS = ("claude-cli", "antigravity", "api", "gemini")
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 # The CLI takes aliases (opus/sonnet/haiku) rather than full model ids.
 DEFAULT_CLI_MODEL = "sonnet"
 # `agy models` lists the ids. Reasoning effort is part of the id rather than
@@ -64,6 +65,11 @@ class Config:
     # Roomier than the Claude CLI's: `agy` sends a large system prompt of its
     # own before ours, so even a short call runs to tens of seconds.
     agy_timeout: int = 600
+    gemini_model: str = DEFAULT_GEMINI_MODEL
+    # Tone / system prompt / stories for generated documents (Settings page).
+    writing_path: str = "writing.json"
+    # True only when this run created config.yaml itself (fresh clone).
+    first_run: bool = False
     min_score: int = 60
     db_path: str = "jobs.db"
     profile_path: str = str(DEFAULT_PROFILE_PATH)
@@ -91,6 +97,8 @@ class Config:
             return self.cli_model
         if backend in {"antigravity", "antigravity-cli", "agy"}:
             return self.agy_model
+        if backend in {"gemini", "gemini-api", "google"}:
+            return self.gemini_model
         return self.model
 
     @property
@@ -219,6 +227,8 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         concurrency=max(1, int(data.get("concurrency", 4))),
         agy_model=data.get("agy_model") or DEFAULT_AGY_MODEL,
         agy_timeout=int(data.get("agy_timeout", 600)),
+        gemini_model=data.get("gemini_model") or DEFAULT_GEMINI_MODEL,
+        writing_path=data.get("writing_path") or "writing.json",
         min_score=int(data.get("min_score", 60)),
         db_path=data.get("db_path") or "jobs.db",
         profile_path=data.get("profile_path") or str(DEFAULT_PROFILE_PATH),
@@ -231,3 +241,45 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         raw=data,
         path=str(cfg_path),
     )
+
+
+DEFAULT_CONFIG_TEXT = """# Created automatically on first run. Edit freely, or use /settings.
+# backend: claude-cli (Claude Code CLI) | antigravity (Gemini via agy)
+#          api (ANTHROPIC_API_KEY) | gemini (GEMINI_API_KEY)
+backend: claude-cli
+cli_model: sonnet
+agy_model: gemini-3.8-flash-high
+language: en
+min_score: 60
+db_path: jobs.db
+profile_path: profile.md
+resume_path: resume.json
+applicant_path: applicant.yaml
+output_dir: applications
+sources:
+  arbeitsagentur:
+    where: ""
+    umkreis: 100
+    max_days_old: 45
+    exclude_staffing: true
+    queries:
+      - "Softwareentwickler"
+filters:
+  title_exclude: [intern, internship]
+"""
+
+
+def ensure_config(path: str | os.PathLike | None = None) -> Config:
+    """Load config, creating a sane default first if there is none.
+
+    A fresh clone must be able to start the server and reach onboarding;
+    demanding a hand-copied config.yaml before that was the old wall.
+    """
+    cfg_path = Path(path) if path else DEFAULT_CONFIG_PATH
+    created = False
+    if not cfg_path.exists():
+        cfg_path.write_text(DEFAULT_CONFIG_TEXT, encoding="utf-8")
+        created = True
+    config = load_config(cfg_path)
+    config.first_run = created
+    return config

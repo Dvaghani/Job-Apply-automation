@@ -10,6 +10,10 @@ dependencies = [
     "Flask>=3.0",
     # Round-trips config.yaml without discarding its comments.
     "ruamel.yaml>=0.18",
+    # Resume upload on first run (onboarding).
+    "pypdf>=4.0",
+    "python-docx>=1.1",
+    "pydantic>=2.0",
 ]
 
 [project.optional-dependencies]

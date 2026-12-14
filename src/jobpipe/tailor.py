@@ -22,6 +22,7 @@ from .llm import LLMError
 from .resume import (
     DENSITY, Resume, render_cover_html, render_html, render_latex, render_markdown,
 )
+from . import writing as writing_mod
 from .verify import check_tailoring
 
 log = logging.getLogger(__name__)
@@ -282,7 +283,7 @@ LANGUAGE_INSTRUCTION = {
 
 def build_prompt(
     resume: Resume, row, cover_letter: bool, language: str = "en",
-    brief: str = "",
+    brief: str = "", writing=None,
 ) -> str:
     description = (row["description"] or "").strip()
     if len(description) > MAX_DESCRIPTION_CHARS:
@@ -297,8 +298,13 @@ def build_prompt(
               " Leave cover_letter empty.",
         language=LANGUAGE_INSTRUCTION.get(language, LANGUAGE_INSTRUCTION["en"]),
         brief=(
-            f"<cover_letter_brief>\n{brief.strip()}\n</cover_letter_brief>\n\n"
-            if cover_letter and brief.strip() else ""
+            (f"<cover_letter_brief>\n{brief.strip()}\n</cover_letter_brief>\n\n"
+             if cover_letter and brief.strip() else "")
+            + writing_mod.prompt_block(
+                writing or writing_mod.WritingSettings(),
+                cover_letter=cover_letter,
+            )
+            + "\n\n"
         ),
     )
 
@@ -393,12 +399,70 @@ def complete_from_master(resume: Resume, tailoring: Tailoring) -> Tailoring:
 
 def tailor_one(
     backend, resume: Resume, row, cover_letter: bool = True, language: str = "en",
-    brief: str = "",
+    brief: str = "", writing=None,
 ) -> Tailoring:
     return complete_from_master(resume, backend.complete(
-        SYSTEM, build_prompt(resume, row, cover_letter, language, brief),
+        SYSTEM,
+        build_prompt(resume, row, cover_letter, language, brief, writing),
         Tailoring, max_tokens=8000,
     ))
+
+
+class CoverLetterOnly(BaseModel):
+    cover_letter: str = Field(description="The complete cover letter text")
+
+
+def regenerate_cover_letter(
+    backend, resume: Resume, row, language: str = "en", brief: str = "",
+    writing=None, instruction: str = "", current: str = "",
+) -> str:
+    """Rewrite just the cover letter — the editor's Regenerate button.
+
+    Same facts rule, same writing settings, plus the user's one-off
+    instruction for this letter ("shorter", "mention the Jetson work").
+    """
+    extra = (
+        f"\n\nThe candidate's instruction for this rewrite: {instruction.strip()}"
+        if instruction.strip() else ""
+    )
+    current_block = (
+        f"\n\n<current_cover_letter>\n{current.strip()}\n</current_cover_letter>"
+        "\nRewrite it; keep what already works."
+        if current.strip() else ""
+    )
+    result = backend.complete(
+        SYSTEM,
+        build_prompt(resume, row, True, language, brief, writing)
+        + "\n\nWrite ONLY the cover letter this time — no resume bullets."
+        + extra + current_block,
+        CoverLetterOnly, max_tokens=4000,
+    )
+    return result.cover_letter.strip()
+
+
+def write_cover_letter(
+    directory: Path, resume: Resume, body: str, row, language: str = "en",
+) -> list[Path]:
+    """Write cover-letter .md/.html/.pdf from text. The editor's Save path,
+    and the same code tailoring uses, so an edit and a generation can never
+    produce different-looking letters."""
+    directory.mkdir(parents=True, exist_ok=True)
+    sfx = suffix_for(language)
+    body = (body or "").strip()
+    written = []
+    cover = directory / f"cover-letter{sfx}.md"
+    cover.write_text(body + "\n", encoding="utf-8")
+    written.append(cover)
+    cover_html = directory / f"cover-letter{sfx}.html"
+    cover_html.write_text(
+        render_cover_html(resume, body, row["company"], row["title"], language),
+        encoding="utf-8",
+    )
+    written.append(cover_html)
+    cover_pdf, _ = write_pdf(cover_html, directory / f"cover-letter{sfx}.pdf")
+    if cover_pdf is not None:
+        written.append(cover_pdf)
+    return written
 
 
 def slugify(text: str) -> str:
@@ -577,24 +641,11 @@ def write_outputs(
             )
 
     if tailoring.cover_letter.strip():
-        body = tailoring.cover_letter.strip()
-
         # Markdown is the editable source. It is not what gets uploaded:
         # an ATS file field rejects .md outright.
-        cover = directory / f"cover-letter{sfx}.md"
-        cover.write_text(body + "\n", encoding="utf-8")
-        written.append(cover)
-
-        cover_html = directory / f"cover-letter{sfx}.html"
-        cover_html.write_text(
-            render_cover_html(resume, body, row["company"], row["title"], language),
-            encoding="utf-8",
+        written += write_cover_letter(
+            directory, resume, tailoring.cover_letter, row, language
         )
-        written.append(cover_html)
-
-        cover_pdf, _ = write_pdf(cover_html, directory / f"cover-letter{sfx}.pdf")
-        if cover_pdf is not None:
-            written.append(cover_pdf)
 
     notes = [f"# {row['title']} — {row['company']}", "", row["url"], ""]
     if tailoring.keywords_matched:
@@ -771,6 +822,7 @@ def run(
     resume = load_resume(config.resume_for(language))
     backend = llm.build(config)
     brief = config.load_cover_brief(language) if cover_letter else ""
+    writing = writing_mod.load(getattr(config, "writing_path", "writing.json"))
     log.info(
         "tailoring %d job(s) in %s via %s", len(fingerprints), language, backend.name
     )
@@ -789,7 +841,7 @@ def run(
             continue
 
         try:
-            result = tailor_one(backend, resume, row, cover_letter, language, brief)
+            result = tailor_one(backend, resume, row, cover_letter, language, brief, writing)
         except LLMError as exc:
             log.error("tailoring failed for %s @ %s: %s", row["title"], row["company"], exc)
             failed += 1
@@ -798,7 +850,8 @@ def run(
         # The company name and title are legitimate context for a cover
         # letter, and often appear nowhere in the description text.
         job_text = " ".join(
-            filter(None, [row["company"], row["title"], row["description"], brief])
+            filter(None, [row["company"], row["title"], row["description"], brief,
+                          writing_mod.allowed_context(writing)])
         )
         findings = check_tailoring(resume, result, job_text, language)
         directory = output_dir(config.output_dir, row)

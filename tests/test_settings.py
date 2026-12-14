@@ -91,7 +91,7 @@ def test_paths_are_not_editable_from_the_page():
 def test_the_backend_can_be_switched_from_the_page():
     assert "backend" in settings.BY_KEY
     values = {v for v, _ in settings.BY_KEY["backend"].choices}
-    assert values == {"claude-cli", "antigravity", "api"}
+    assert values == {"claude-cli", "antigravity", "api", "gemini"}
 
 
 def test_a_backend_outside_the_list_is_refused(config):
