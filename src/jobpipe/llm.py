@@ -103,6 +103,28 @@ def _model_refused(provider: str, model: str, setting: str, detail: str) -> LLME
     )
 
 
+_AUTH_FAILED = re.compile(
+    r"failed to authenticate|not logged in|session expired|invalid api key|"
+    r"please run /login",
+    re.IGNORECASE,
+)
+
+
+def _auth_failed(message: str) -> bool:
+    return bool(_AUTH_FAILED.search(message or ""))
+
+
+def _envelope_result(stdout: str | None) -> str:
+    """The `result` text of the CLI's JSON envelope, or "" if there is none."""
+    try:
+        envelope = json.loads(stdout or "")
+    except (json.JSONDecodeError, ValueError):
+        return ""
+    if not isinstance(envelope, dict):
+        return ""
+    return str(envelope.get("result") or "").strip()[:300]
+
+
 def _around(text: str, position: int, width: int = 60) -> str:
     """A short excerpt either side of `position`, for an error message.
 
@@ -257,10 +279,18 @@ class ClaudeCliBackend:
         if completed.returncode != 0:
             # The message is on stderr, or in the JSON envelope on stdout.
             self._check_model(f"{completed.stderr or ''}\n{completed.stdout or ''}".strip())
-            raise LLMError(
-                f"claude CLI exited {completed.returncode}: "
-                f"{(completed.stderr or completed.stdout)[:300]}"
-            )
+            # A failed run still prints its JSON envelope, and the reason is
+            # in its `result` — after ~600 characters of usage counters, so
+            # cutting the raw text short hides it ("OAuth session expired").
+            reason = _envelope_result(completed.stdout) or (
+                completed.stderr or completed.stdout or ""
+            )[:300]
+            if _auth_failed(reason):
+                reason += (
+                    " — sign in again: run `claude` in a terminal and type /login,"
+                    " then retry"
+                )
+            raise LLMError(f"claude CLI exited {completed.returncode}: {reason}")
 
         try:
             envelope = json.loads(completed.stdout)
@@ -269,7 +299,13 @@ class ClaudeCliBackend:
 
         if envelope.get("is_error"):
             self._check_model(str(envelope.get("result") or ""))
-            raise LLMError(f"claude CLI reported an error: {envelope.get('result', '')[:300]}")
+            reason = str(envelope.get("result") or "")[:300]
+            if _auth_failed(reason):
+                reason += (
+                    " — sign in again: run `claude` in a terminal and type /login,"
+                    " then retry"
+                )
+            raise LLMError(f"claude CLI reported an error: {reason}")
 
         payload = extract_json(envelope.get("result", ""))
         try:
