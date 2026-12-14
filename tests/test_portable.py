@@ -78,6 +78,15 @@ def test_per_language_masters_come_too(setup, tmp_path):
     assert "resume.de.json" in names(archive)
 
 
+def test_the_photo_a_master_names_comes_too(setup, tmp_path):
+    config = setup if isinstance(setup, Config) else setup[0]
+    (tmp_path / "me.jpg").write_bytes(b"jpeg")
+    (tmp_path / "resume.json").write_text(
+        '{"basics": {"image": "me.jpg"}, "work": []}', encoding="utf-8"
+    )
+    assert "me.jpg" in {p.name for p in portable.collect(config)}
+
+
 def test_the_extension_token_is_left_behind(setup, tmp_path):
     """A secret is better regenerated than carried around."""
     archive, _ = portable.export(setup, tmp_path / "out.zip")
@@ -173,11 +182,3 @@ def test_a_windows_path_already_in_the_database_still_resolves(tmp_path, monkeyp
 def test_an_untailored_job_has_no_folder():
     assert extapi.job_folder({"output_dir": None}) is None
     assert extapi.job_folder(None) is None
-
-
-def test_the_headshot_travels_with_the_setup(tmp_path, monkeypatch):
-    """Without it the new machine's resumes lose the photo, silently."""
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "photo.jpg").write_bytes(b"stub")
-    cfg = Config(path="config.yaml", photo_path="photo.jpg", db_path="jobs.db")
-    assert Path("photo.jpg") in portable.collect(cfg)

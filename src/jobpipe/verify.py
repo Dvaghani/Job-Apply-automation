@@ -17,7 +17,9 @@ from dataclasses import dataclass
 
 # A number with optional thousands separators, decimal, magnitude suffix
 # and/or percent: 2,000,000  2M  1.5k  40%  6
-_NUMBER = re.compile(r"(\d[\d,]*\.?\d*)\s*([kKmMbB])?(%?)")
+# The magnitude letter must stand alone: "2M" or "2 M" is two million, but
+# "2023 bei der IAV" is a year followed by a word, not 2023 billion.
+_NUMBER = re.compile(r"(\d[\d,]*\.?\d*)[ \t]*([kKmMbB](?![A-Za-zÄÖÜäöüß]))?(%?)")
 
 _MAGNITUDE = {"k": 1_000, "m": 1_000_000, "b": 1_000_000_000}
 

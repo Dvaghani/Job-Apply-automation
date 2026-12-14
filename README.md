@@ -55,8 +55,7 @@ sudo apt install texlive-latex-recommended texlive-fonts-extra   # Debian/Ubuntu
 ```
 
 Optional. Without it the resume is rendered from HTML instead, and
-`jobpipe doctor` says so. Put your headshot at `photo.jpg` in this folder
-(or set `photo_path:`) — portrait crop, around 600x760 px.
+`jobpipe doctor` says so.
 
 **Then pick a model backend** — this decides how scoring and tailoring reach
 a model, and they bill differently:
@@ -115,6 +114,8 @@ jobpipe score <fingerprint>   # (re)score one job, keeping its status
 jobpipe run        # both of the above — the daily command
 jobpipe review     # open the review queue at localhost:5000
 jobpipe tailor     # tailor your resume to everything you approved
+jobpipe add        # paste in a job's title and description yourself
+jobpipe enrich     # fetch the full text of cut-off Adzuna descriptions
 jobpipe rerender   # rebuild tailored documents after a template change
 jobpipe untailor   # delete approved jobs' tailored documents, to rebuild fresh
 jobpipe apply      # list approved jobs and their fingerprints
@@ -143,6 +144,29 @@ Adzuna requires **every word** in a query to match, so a long compound phrase
 matches almost nothing. Keep queries to one or two words and let the fit
 scorer do the filtering — that's what it's for. If a city returns nothing, add
 `distance: 50` to search a wider radius around it.
+
+**Adzuna descriptions are cut at 500 characters** by its API — usually just
+before the requirements. The full text is on the listing page, but Adzuna's
+bot check blocks plain requests and headless browsers, so `jobpipe enrich`
+opens a visible Chromium window, pages through the listings and writes the
+full text back. `tailor` does this on its own for the jobs it is about to
+tailor (turn that off with `full_descriptions: false` under
+`sources.adzuna`). Scores were given on the short text, so rescore a job
+afterwards if it matters. Needs Playwright (`pip install -e .[browser]`).
+
+**A job no source found** — a company site, a referral, a LinkedIn post —
+goes in by hand: the dashboard has an *Add a job by hand* form, or
+
+```bash
+jobpipe add --title "Embedded Engineer" --company "Acme GmbH" --url https://…
+# then paste the description and press Ctrl-D
+jobpipe add -t "Embedded Engineer" --company Acme -f posting.txt
+```
+
+It lands approved, ready for `tailor`. The same title and company as a job
+already in the database updates that job's description instead of adding a
+copy — which is also the manual fix for a cut-off Adzuna text when the
+browser fetch fails.
 
 A daily cron is the intended shape:
 
@@ -385,17 +409,19 @@ a human decision on every application, with the boring 80% already removed.
 Re-ingesting never overwrites an existing row, so a rejected job stays
 rejected and a score you already paid for is never recomputed.
 
-**Tailoring.** For each job you approved, Claude selects which of your master
-resume's bullets to use, reorders them, and rephrases each one toward the
-posting's own vocabulary. Projects, education (including your thesis) and
-languages are copied from the master verbatim rather than rewritten — which
-is why they need no verification pass, and why they are safe to include in
-full. Output lands in `applications/<company>-<title>/`:
+**Tailoring.** Every generated resume carries your master in full. For each
+job you approved, Claude reorders your bullets so the ones that matter for
+that posting come first, and rephrases each toward the posting's own
+vocabulary — but it drops nothing, and `complete_from_master` puts back
+anything it left out, in the master's own words. Education (including your
+thesis), languages and skills are copied from the master verbatim rather than
+rewritten, which is why they need no verification pass. A resume opens on a
+summary written for the posting, falling back to the master's own
+`basics.summary`. Output lands in `applications/<company>-<title>/`:
 
 ```
 resume.tex       tailored resume, LaTeX source
 resume.pdf       compiled from it — this is the one that gets uploaded
-photo.jpg        your headshot, copied in so the folder compiles anywhere
 resume.md        the same content as plain text, for reading the diff
 resume.html      the same again, and the PDF fallback when TeX is missing
 cover-letter.md  ~200 words, or omit with --no-cover-letter
@@ -404,11 +430,10 @@ NOTES.md         matched keywords, honest gaps, and the verification result
 
 **The resume is LaTeX.** `resume.tex` is written for every job and compiled
 with `pdflatex`; that PDF is what a form uploads and what the dashboard
-links to. The layout follows [sb2nov/resume](https://github.com/sb2nov/resume)
-with a two-column header, so a headshot sits beside the contact block — the
-convention on a German *Lebenslauf* and harmless elsewhere. Point
-`photo_path:` in `config.yaml` at a jpg, png or pdf; leave the file missing
-and the header prints an empty box instead of failing.
+links to. The layout reproduces a FlowCV resume: Open Sans, a rounded headshot
+top right (`basics.image` in the master, relative to it), contact details behind
+icons, black section rules, no summary. It needs `texlive-opensans`,
+`texlive-fontawesome5`, `texlive-pgf` and `texlive-needspace` on Fedora.
 
 The .tex is generated, not hand-maintained — edit `resume.json` or the
 renderer in `src/jobpipe/resume.py` and regenerate. But it is a normal
@@ -454,10 +479,13 @@ padding, spending 1.8in of every 11in page on nothing. Fixing that alone took
 three-page resumes to two with identical content. Headings now stay with what
 follows them, and bullets do not split across a page.
 
-The model also chooses which projects earn their space, by index into the
-master. That is selection, not rewriting — the text stays verbatim, so it
-cannot introduce a claim — and it drops the project whose substance already
-appears in a role bullet.
+Projects are printed in full for the same reason the roles are, ordered by
+relevance to the posting. The one thing that is dropped is a duplicate: if a
+rewrite mis-cites its `source_index`, restoring by index would print the same
+fact twice, so a master bullet already all but word-for-word present in a
+rewrite is left out. That threshold is deliberately high — a real rephrase
+overlaps its source by only 0.1-0.4 — so it catches duplicates, never
+rewrites.
 
 **Verification — the part that matters.** An LLM rewriting your resume can
 quietly inflate a metric or add a technology you never used. That is the worst
@@ -627,9 +655,9 @@ better calibrated than a list of strengths alone.
 `resume.json` — your master resume in
 [JSON Resume](https://jsonresume.org/schema/) format. Structure matters:
 tailoring addresses individual `highlights` by index, which is what makes
-per-bullet verification possible. Treat the master as a **superset** — put
-every accomplishment you might ever want in it, and let each tailored resume
-be a subset.
+per-bullet verification possible. Every tailored resume now prints the master
+whole, so it is no longer a superset to draw from: what you put in it is what
+goes out, and anything you would not send belongs out of it.
 
 ## Moving to another machine
 

@@ -110,6 +110,13 @@ def test_commands_that_take_no_job_refuse_one():
         build_argv("ingest", {"jobs": [FP]})
 
 
+def test_enrich_takes_a_limit_and_jobs():
+    fp = "0123456789abcdef"
+    assert tasks.build_argv("enrich", {"limit": "5", "jobs": [fp]}) == [
+        "enrich", "--limit", "5", fp,
+    ]
+
+
 def test_tailor_takes_any_number_of_jobs():
     assert build_argv("tailor") == ["tailor"]
     assert build_argv("tailor", {"jobs": [FP, FP2]}) == ["tailor", FP, FP2]

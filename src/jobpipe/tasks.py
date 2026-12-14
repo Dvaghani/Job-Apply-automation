@@ -75,6 +75,12 @@ COMMANDS: dict[str, CommandSpec] = {
         choices={"language": ("--language", ("en", "de"))},
         jobs="optional", costly=True,
     ),
+    "enrich": CommandSpec(
+        "enrich", "Full Adzuna text",
+        "Fetch the full description of Adzuna jobs the API cut to 500 "
+        "characters. Opens a browser window.",
+        ints={"limit": "--limit"}, jobs="optional",
+    ),
     "apply": CommandSpec(
         "apply", "Open & fill form",
         "Open the posting's form and fill it. Never submits.",

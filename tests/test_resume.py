@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -233,7 +234,7 @@ def test_languages_reach_the_rendered_resume(tmp_path):
 
 
 def test_education_shows_the_full_date_range(tmp_path):
-    assert "(Oct 2022 – Sep 2026)" in _rendered(tmp_path)
+    assert "(10/2022 – 09/2026)" in _rendered(tmp_path)
 
 
 def test_a_master_without_the_extra_sections_renders_without_empty_headings(tmp_path):
@@ -324,8 +325,8 @@ def test_html_in_the_letter_text_is_escaped(tmp_path):
 
 def test_dates_are_human_not_machine():
     """A master stores "2023-07"; printing that makes it look machine-written."""
-    assert resume.format_month("2023-07") == "Jul 2023"
-    assert resume.format_month("2023-07", "de") == "Jul. 2023"
+    assert resume.format_month("2023-07") == "07/2023"
+    assert resume.format_month("2023-07", "de") == "07/2023"
 
 
 def test_a_year_only_date_is_left_alone():
@@ -340,14 +341,14 @@ def test_an_unparseable_date_passes_through_untouched():
 def test_role_dates_read_as_a_range(tmp_path):
     role = resume.Role(index=0, name="IAV", position="Werkstudent",
                        start="2023-07", end="2024-09")
-    assert resume.role_dates(role) == "Jul 2023 – Sep 2024"
-    assert resume.role_dates(role, "de") == "Jul. 2023 – Sep. 2024"
+    assert resume.role_dates(role) == "07/2023 – 09/2024"
+    assert resume.role_dates(role, "de") == "07/2023 – 09/2024"
 
 
 def test_an_open_ended_role_says_present_in_the_output_language(tmp_path):
     role = resume.Role(index=0, name="IAV", position="Werkstudent", start="2023-07")
-    assert resume.role_dates(role) == "Jul 2023 – Present"
-    assert resume.role_dates(role, "de") == "Jul. 2023 – heute"
+    assert resume.role_dates(role) == "07/2023 – Present"
+    assert resume.role_dates(role, "de") == "07/2023 – heute"
 
 
 def test_the_print_layout_does_not_double_its_margins():
@@ -391,16 +392,96 @@ def test_the_document_compiles_as_a_whole(master):
     assert out.rstrip().endswith(r"\end{document}")
 
 
-def test_the_photo_is_referenced_by_the_name_it_will_have(master):
-    out = tex(master, photo="photo.png")
-    assert r"\IfFileExists{photo.png}" in out
-    assert r"\includegraphics[width=1.15in]{photo.png}" in out
-
-
-def test_a_missing_photo_still_compiles(master):
-    """The placeholder branch is what makes a photo-less run survive."""
+def test_a_master_without_a_photo_prints_none(master):
     out = tex(master)
-    assert r"\framebox" in out
+    assert r"\includegraphics" not in out
+    assert r"\framebox" not in out
+
+
+def test_the_resume_is_set_in_open_sans_and_black(master):
+    """The FlowCV layout: Open Sans, no accent colour."""
+    out = tex(master)
+    assert r"\usepackage[default]{opensans}" in out
+    assert r"\definecolor" not in out
+    assert "lmodern" not in out
+
+
+def _with_photo(tmp_path):
+    (tmp_path / "me.png").write_bytes(b"\x89PNG")
+    data = json.loads(json.dumps(MASTER))
+    data["basics"]["image"] = "me.png"
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(data))
+    return load(path)
+
+
+def test_the_photo_named_by_the_master_is_placed_top_right(tmp_path):
+    out = tex(_with_photo(tmp_path))
+    assert r"\includegraphics[width=97.5pt]{photo.png}" in out
+    assert out.index("photo.png") < out.index(r"\section{Professional Experience}")
+
+
+def test_a_missing_photo_is_left_out_rather_than_breaking_the_build(tmp_path):
+    data = json.loads(json.dumps(MASTER))
+    data["basics"]["image"] = "gone.jpg"
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(data))
+    assert r"\includegraphics" not in tex(load(path))
+
+
+def test_the_html_inlines_the_photo(tmp_path):
+    html = resume.render_html(_with_photo(tmp_path), T([R(0, [B(0, "x")])]))
+    assert 'src="data:image/png;base64,' in html
+
+
+def test_sections_follow_the_flowcv_order(tmp_path):
+    data = json.loads(json.dumps(MASTER))
+    data["languages"] = [{"language": "English", "fluency": "Fluent"}]
+    data["projects"] = [{"name": "P", "highlights": ["One."]}]
+    data["interests"] = [{"name": "hiking"}]
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(data))
+    out = tex(load(path), T([R(0, [B(0, "x")])], skills=["Python"]))
+    headings = re.findall(r"\\section\{(.+?)\}", out)
+    assert headings == [
+        "Professional Experience", "Education", "Technical Skills",
+        "Languages", "Projects", "Interests",
+    ]
+
+
+def _grouped(tmp_path):
+    data = json.loads(json.dumps(MASTER))
+    data["work"][0]["highlights"] = ["A one.", "A two.", "B one."]
+    data["work"][0]["highlightGroups"] = [
+        {"name": "Block A", "start": 0}, {"name": "Block B", "start": 2},
+    ]
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(data))
+    return load(path)
+
+
+def test_bullets_print_under_the_block_they_came_from(tmp_path):
+    out = tex(_grouped(tmp_path), T([R(0, [B(0, "first"), B(2, "second")])]))
+    assert out.index(r"\textit{Block A}") < out.index("first")
+    assert out.index("first") < out.index(r"\textit{Block B}") < out.index("second")
+
+
+def test_the_block_the_tailoring_ranked_first_prints_first(tmp_path):
+    out = tex(_grouped(tmp_path), T([R(0, [B(2, "second"), B(0, "first")])]))
+    assert out.index(r"\textit{Block B}") < out.index(r"\textit{Block A}")
+
+
+def test_a_block_with_no_bullets_prints_no_heading(tmp_path):
+    out = tex(_grouped(tmp_path), T([R(0, [B(0, "first")])]))
+    assert "Block B" not in out
+
+
+def test_the_layout_prints_no_summary(master):
+    """Even when an older saved tailoring still carries one."""
+    tailoring = T([R(0, [B(0, "Built a ledger.")])])
+    tailoring.summary = "Backend engineer."
+    assert "Backend engineer." not in resume.render_latex(master, tailoring)
+    assert "Backend engineer." not in resume.render_markdown(master, tailoring)
 
 
 def test_only_the_selected_bullets_are_rendered(master):
@@ -411,7 +492,8 @@ def test_only_the_selected_bullets_are_rendered(master):
 
 def test_skills_keep_the_masters_grouping(master):
     out = tex(master, T([R(0, [B(0, "x")])], skills=["Python"]))
-    assert r"\textbf{Languages}{: Python}" in out
+    assert r"\textbf{Languages}\par" in out
+    assert "Python\\par" in out
     # "Go" was not selected for this posting and must not appear.
     assert "Go" not in out
 
@@ -433,7 +515,7 @@ def test_the_thesis_reaches_the_latex_resume(tmp_path):
     data["education"][0]["summary"] = "Thesis: stereo depth estimation."
     path = tmp_path / "r.json"
     path.write_text(json.dumps(data))
-    assert "Thesis: stereo depth estimation." in tex(load(path))
+    assert r"\textbf{Thesis:} stereo depth estimation." in tex(load(path))
 
 
 def test_a_long_project_description_is_not_dropped(tmp_path):
@@ -446,29 +528,23 @@ def test_a_long_project_description_is_not_dropped(tmp_path):
     path = tmp_path / "r.json"
     path.write_text(json.dumps(data))
     out = tex(load(path))
+    # On its own line under the name, where it wraps rather than running
+    # off the right edge of the page.
     assert "A description far too long to sit on one heading line." in out
-    # A p-column wraps; the l-column of the original template would have run
-    # the description off the right edge of the page.
-    assert r"p{0.8\textwidth}" in out
 
 
-def test_profile_links_show_the_url_not_a_generic_label(master):
-    # An icon glyph followed by the bare word "GitHub" put nothing
-    # ATS-readable on the page: a PDF text extractor reads the visible
-    # glyph stream, never a \href target, so "GitHub" alone told a parser
-    # nothing about which profile it was. No icon, and the visible text
-    # is the URL itself.
+def test_profile_links_show_the_url_behind_an_icon(master):
+    # A PDF text extractor reads the visible glyph stream, never a \\href
+    # target, so the visible text is the URL itself; the icon is decoration.
     out = tex(master)
-    assert r"\faGithub" not in out
-    assert r"\href{https://github.com/ada}" in out
-    assert r"\underline{github.com/ada}" in out
+    assert r"\contactItem{\faGithub}{\href{https://github.com/ada}{github.com/ada}}" in out
 
 
 def test_profile_link_display_text_drops_scheme_and_trailing_slash(master):
     from jobpipe.resume import _display_url
 
     assert _display_url("https://github.com/ada") == "github.com/ada"
-    assert _display_url("https://www.linkedin.com/in/ada/") == "www.linkedin.com/in/ada"
+    assert _display_url("https://www.linkedin.com/in/ada/") == "linkedin.com/in/ada"
     assert _display_url("http://example.dev") == "example.dev"
 
 
@@ -479,7 +555,7 @@ def test_profile_link_display_text_drops_scheme_and_trailing_slash(master):
 # thesis entry with eight bullets of measurements spent a page on its own.
 
 from jobpipe.resume import (  # noqa: E402
-    PROJECT_BULLET_LIMIT, project_blurb, resolve_projects,
+    project_blurb, resolve_projects,
 )
 
 THESIS_DESC = (
@@ -542,11 +618,12 @@ def _master_with_projects(tmp_path, highlights):
     return load(path)
 
 
-def test_untailored_projects_are_capped(tmp_path):
+def test_untailored_projects_print_the_master_in_full(tmp_path):
+    """No cap: the resume carries the master's projects whole."""
     master = _master_with_projects(tmp_path, [f"Highlight {i}." for i in range(8)])
     tailoring = T([R(0, [B(0, "Built a ledger.")])])
     (_, bullets), = resolve_projects(master, tailoring)
-    assert len(bullets) == PROJECT_BULLET_LIMIT
+    assert len(bullets) == 8
 
 
 def test_tailored_project_bullets_replace_the_masters(tmp_path):
@@ -557,13 +634,13 @@ def test_tailored_project_bullets_replace_the_masters(tmp_path):
     assert project["name"] == "Stereo Depth"
 
 
-def test_tailored_project_bullets_are_capped_too(tmp_path):
+def test_every_tailored_project_bullet_is_rendered(tmp_path):
     master = _master_with_projects(tmp_path, [f"H{i}." for i in range(6)])
     tailoring = _TWithProjects(
         [_TP(0, [_PB(i, f"Rewrite {i}.") for i in range(6)])]
     )
     (_, bullets), = resolve_projects(master, tailoring)
-    assert len(bullets) == PROJECT_BULLET_LIMIT
+    assert len(bullets) == 6
 
 
 def test_out_of_range_project_falls_back_rather_than_emptying(tmp_path):
@@ -577,4 +654,56 @@ def test_rendered_project_heading_is_one_line(tmp_path):
     master = _master_with_projects(tmp_path, ["Did the thing."])
     out = tex(master)
     assert "Registered title" not in out
-    assert r"\emph{M.Sc. thesis, Technische Universität Chemnitz" in out
+    assert r"{\itshape M.Sc. thesis, Technische Universität Chemnitz" in out
+
+
+def test_bullets_in_the_letter_become_a_list(tmp_path):
+    html = _letter(tmp_path, "Overview:\n- **Python** tooling\n- C# services\n\nRegards,\nAda")
+    assert "<p>Overview:</p><ul>" in html.replace("\n", "")
+    assert "<li><strong>Python</strong> tooling</li><li>C# services</li>" in html
+    assert "<p>Regards,<br>Ada</p>" in html
+
+
+def test_bold_lead_phrases_are_rendered_not_printed(tmp_path):
+    html = _letter(tmp_path, "With **three years** of experience.")
+    assert "<strong>three years</strong>" in html
+    assert "**" not in html
+
+
+def test_the_letterhead_stacks_a_street_address_when_given(tmp_path):
+    import datetime
+
+    data = json.loads(json.dumps(MASTER_WITH_EXTRAS))
+    data["basics"].setdefault("location", {}).update(
+        {"address": "Musterstraße 1", "postalCode": "09126"}
+    )
+    path = tmp_path / "addr.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    html = resume.render_cover_html(
+        resume.load(path), "Text.", "Globex", "Eng", "de", datetime.date(2026, 9, 13)
+    )
+    assert "Musterstraße 1<br>09126 Chemnitz" in html
+
+
+def test_a_projects_tech_stack_is_printed_under_it(tmp_path):
+    data = json.loads(json.dumps(MASTER))
+    data["projects"] = [{
+        "name": "Pipeline", "description": "Personal project",
+        "keywords": ["Python", "Flask"], "highlights": ["One.", "Two."],
+    }]
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(data))
+    out = tex(load(path))
+    assert r"{\itshape Python, Flask}" in out
+    assert "*Python, Flask*" in resume.render_markdown(load(path), T([R(0, [B(0, "x")])]))
+
+
+def test_interests_and_arrows_reach_the_latex_resume(tmp_path):
+    data = json.loads(json.dumps(MASTER))
+    data["interests"] = [{"name": "hiking"}, {"name": "cricket"}]
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(data))
+    out = tex(load(path), T([R(0, [B(0, "SceneFlow → KITTI, ≈4°")])]))
+    assert r"\section{Interests}" in out
+    assert "hiking" in out and "cricket" in out
+    assert r"SceneFlow $\rightarrow$ KITTI, $\approx$4°" in out

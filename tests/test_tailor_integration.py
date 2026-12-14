@@ -262,7 +262,32 @@ def test_rerender_rebuilds_without_calling_the_model(setup, monkeypatch):
 
     assert tailor.rerender(config, conn, [fp])["rerendered"] == 1
     assert "clobbered" not in resume_md.read_text(encoding="utf-8")
-    assert HONEST.summary in resume_md.read_text(encoding="utf-8")
+    assert HONEST.roles[0].bullets[0].text in resume_md.read_text(encoding="utf-8")
+
+
+def test_rerender_refuses_a_tailoring_made_from_a_differently_shaped_master(
+    setup, monkeypatch
+):
+    """Its indices would print old bullets under the wrong employer."""
+    import json
+    from pathlib import Path
+    config, conn, fp = setup
+    monkeypatch.setattr(tailor, "tailor_one", lambda *a, **k: HONEST)
+    monkeypatch.setattr(tailor.llm, "build", lambda c: _FakeBackend())
+    tailor.run(config, conn, [fp])
+
+    master = Path(config.resume_path)
+    data = json.loads(master.read_text(encoding="utf-8"))
+    data["work"].insert(0, {
+        "name": "Newco", "position": "Engineer", "highlights": ["New bullet."],
+    })
+    master.write_text(json.dumps(data), encoding="utf-8")
+
+    resume_md = Path(db.get(conn, fp)["output_dir"]) / "resume.md"
+    resume_md.write_text("untouched", encoding="utf-8")
+    result = tailor.rerender(config, conn, [fp])
+    assert result["rerendered"] == 0 and result["skipped"] == 1
+    assert resume_md.read_text(encoding="utf-8") == "untouched"
 
 
 def test_rerender_skips_an_application_with_no_saved_state(setup, monkeypatch):

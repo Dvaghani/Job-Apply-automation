@@ -91,6 +91,8 @@ sources:
   #   queries:                  # each word in a query must match, so keep
   #     - "python"              # them SHORT. Long phrases return nothing.
   #     - "backend engineer"
+  #   full_descriptions: true   # the API cuts descriptions at 500 chars;
+  #                             # `tailor` opens a browser to fetch the rest
 
 # Deterministic rules applied before any LLM call. Each one is optional;
 # omit a key to skip that check. These are free — use them aggressively.
@@ -128,10 +130,3 @@ profile_path: profile.md
 resume_path: resume.json
 applicant_path: applicant.yaml
 output_dir: applications
-
-# Headshot for the resume header. Copied into each application folder next
-# to resume.tex, so the folder compiles anywhere. jpg, png or pdf — anything
-# else pdflatex cannot include. A portrait crop around 600x760 px is about
-# right. Leave the file missing and the resume prints a placeholder box
-# instead; set this to "" to leave no space for a photo at all.
-photo_path: photo.jpg

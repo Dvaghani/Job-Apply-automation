@@ -347,16 +347,32 @@ def _apply(locator, plan: FieldPlan, attachments) -> None:
 def pdf_page_count(pdf_path: Path) -> int:
     """How many pages a PDF came to.
 
-    Read out of the page tree rather than with a PDF library: this is only
-    ever asked of Chromium's own output, where the root /Pages node carries
-    the total, and a dependency for one integer is a poor trade. Verified
-    against pypdf on every PDF this tool had produced.
+    Read out of the page tree rather than with a PDF library: the root
+    /Pages node carries the total, and a dependency for one integer is a
+    poor trade. Only a /Count inside a /Type /Pages dictionary counts — an
+    outline (bookmark) dictionary carries a /Count too. pdflatex packs the
+    page tree into compressed object streams, so those are inflated and
+    searched as well; without that a three-page LaTeX resume read as one.
     """
+    import zlib
+
     try:
         data = pdf_path.read_bytes()
     except OSError:
         return 0
-    counts = [int(n) for n in re.findall(rb"/Count\s+(\d+)", data)]
+    chunks = [data]
+    for stream in re.findall(rb"stream\r?\n(.*?)endstream", data, re.S):
+        try:
+            chunks.append(zlib.decompress(stream))
+        except zlib.error:
+            continue
+    counts = []
+    for chunk in chunks:
+        for a, b in re.findall(
+            rb"/Type\s*/Pages\b[^>]*?/Count\s+(\d+)|/Count\s+(\d+)[^>]*?/Type\s*/Pages\b",
+            chunk,
+        ):
+            counts.append(int(a or b))
     if counts:
         return max(counts)
     # A nested or unusual tree: fall back to counting page objects.

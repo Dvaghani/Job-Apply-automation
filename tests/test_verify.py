@@ -306,3 +306,15 @@ def test_unknown_project_index_is_caught():
     t = _TProjects([_TP(9, [_PB(0, "Something.")])])
     findings = check_tailoring(_ResumeWithProject(), t)
     assert any(f.kind == "index" and "project 9" in f.where for f in findings)
+
+
+def test_a_word_after_a_number_is_not_a_magnitude():
+    """"seit 2023 bei der IAV" is a year, not 2023 billion."""
+    assert numbers_in("seit 2023 bei der IAV GmbH") == {2023.0}
+    assert numbers_in("since 2023.\n\nKind regards") == {2023.0}
+
+
+def test_a_standalone_magnitude_still_counts():
+    assert numbers_in("2M users") == {2_000_000.0}
+    assert numbers_in("2 M users") == {2_000_000.0}
+    assert numbers_in("5k requests") == {5_000.0}

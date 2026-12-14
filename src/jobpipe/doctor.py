@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 OK = "ok"
@@ -265,13 +266,17 @@ def probe_arbeitsagentur(config) -> list[tuple[str, str, str]]:
     return out
 
 
+# Packages the LaTeX resume loads that a minimal TeX Live may lack.
+LATEX_PACKAGES = ("opensans.sty", "fontawesome5.sty", "tikz.sty", "needspace.sty")
+
+
 def check_resume_rendering(config) -> list[tuple[str, str, str]]:
     """What the tailored resume will actually come out looking like.
 
-    Neither of these is fatal — a missing pdflatex falls back to the HTML
-    renderer and a missing headshot leaves a placeholder box — but both
-    change the document that gets sent, silently, which is exactly the kind
-    of thing this command exists to surface.
+    Neither of these is fatal — a missing pdflatex or font package falls
+    back to the HTML renderer — but both change the document that gets sent,
+    silently, which is exactly the kind of thing this command exists to
+    surface.
     """
     out = []
 
@@ -283,22 +288,31 @@ def check_resume_rendering(config) -> list[tuple[str, str, str]]:
             "not on PATH — falling back to the HTML layout. "
             "Install TeX Live for the LaTeX one.",
         ))
+        return out
 
-    photo = (config.photo_path or "").strip()
-    if not photo:
-        out.append(_check(WARN, "headshot", "photo_path is empty — no photo"))
-    elif not Path(photo).exists():
-        out.append(_check(
-            WARN, "headshot",
-            f"no file at {photo} — the resume will show a placeholder box",
-        ))
-    elif Path(photo).suffix.lower() not in {".jpg", ".jpeg", ".png", ".pdf"}:
-        out.append(_check(
-            WARN, "headshot",
-            f"{photo} is not a format pdflatex can include (jpg, png, pdf)",
-        ))
+    # The resume is set in Open Sans with icons and a clipped photo, and needs
+    # a few packages TeX Live does not always install. Without any one of them
+    # the .tex does not compile and every resume quietly becomes the HTML
+    # fallback.
+    if not shutil.which("kpsewhich"):
+        return out
+    try:
+        found = subprocess.run(
+            ["kpsewhich", *LATEX_PACKAGES], capture_output=True, text=True, timeout=10
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return out
+    missing = [pkg for pkg in LATEX_PACKAGES if pkg not in found]
+    if not missing:
+        out.append(_check(OK, "resume font", "Open Sans"))
     else:
-        out.append(_check(OK, "headshot", photo))
+        out.append(_check(
+            WARN, "resume font",
+            f"{', '.join(missing)} not found — the LaTeX resume will not compile. "
+            "Install texlive-opensans, texlive-fontawesome5, texlive-pgf and "
+            "texlive-needspace "
+            "(Fedora) or texlive-fonts-extra and texlive-latex-extra (Debian).",
+        ))
 
     return out
 

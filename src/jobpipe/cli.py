@@ -8,11 +8,11 @@ import sys
 import webbrowser
 
 from . import applicant as applicant_mod
-from . import autofill, db, doctor, ingest, portable, score, tailor, web
+from . import autofill, db, doctor, enrich, ingest, portable, score, tailor, web
 from .config import ConfigError, load_config
 from .applicant import ApplicantError
 from .llm import LLMError
-from .models import STATUS_APPLIED, STATUS_APPROVED
+from .models import STATUS_APPLIED, STATUS_APPROVED, manual_job
 from .resume import ResumeError
 
 
@@ -277,6 +277,68 @@ def cmd_export(config, args) -> int:
     return 0
 
 
+def cmd_enrich(config, args) -> int:
+    """Fetch the full text of Adzuna postings the API cut short."""
+    conn = db.connect(config.db_path)
+    try:
+        result = enrich.run(
+            conn, list(args.job) or None, limit=args.limit, headless=args.headless
+        )
+    except ImportError:
+        print("error: this needs Playwright — pip install playwright && "
+              "playwright install chromium", file=sys.stderr)
+        return 2
+    if not result["total"]:
+        print("no cut-off Adzuna descriptions to fetch")
+        return 0
+    print(f"fetched {result['fetched']} of {result['total']}, {result['failed']} failed")
+    if result["fetched"]:
+        print("Scores were given on the short text — `jobpipe score <fingerprint>` "
+              "rescores a job on the full one.")
+    return 1 if result["failed"] and not result["fetched"] else 0
+
+
+def _read_description(args) -> str:
+    """The pasted description: from a file, or typed/pasted on stdin."""
+    if args.description_file:
+        path = args.description_file
+        if path == "-":
+            return sys.stdin.read()
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    if sys.stdin.isatty():
+        print("Paste the job description, then press Ctrl-D "
+              "(Ctrl-Z then Enter on Windows):", file=sys.stderr)
+    return sys.stdin.read()
+
+
+def cmd_add(config, args) -> int:
+    """Add a job by hand — title and description pasted in, approved."""
+    title = (args.title or "").strip()
+    if not title:
+        if not sys.stdin.isatty():
+            print("error: --title is required", file=sys.stderr)
+            return 2
+        title = input("Job title: ").strip()
+    company = (args.company or "").strip()
+    if not company and sys.stdin.isatty() and not args.description_file:
+        company = input("Company (optional): ").strip()
+    description = _read_description(args).strip()
+    if not title or not description:
+        print("error: a job needs both a title and a description", file=sys.stderr)
+        return 2
+
+    job = manual_job(title, description, company, args.url, args.location)
+    conn = db.connect(config.db_path)
+    outcome = db.add_manual(conn, job)
+    conn.commit()
+    fp = job.fingerprint()
+    verb = "added" if outcome == "inserted" else "updated the existing"
+    print(f"{verb} job {fp}: {job.title} @ {job.company} — approved")
+    print(f"  next: jobpipe tailor {fp}")
+    return 0
+
+
 def cmd_run(config, args) -> int:
     """ingest + score in one go — the usual daily command."""
     rc = cmd_ingest(config, args)
@@ -328,6 +390,33 @@ def build_parser() -> argparse.ArgumentParser:
         "--language", default=None, choices=["en", "de"],
         help="output language (default: `language` in config.yaml). "
              "German needs a German master resume — see resume_paths.",
+    )
+
+    p_add = sub.add_parser(
+        "add", help="add a job by pasting its title and description (approved)"
+    )
+    p_add.add_argument("--title", "-t", default=None, help="job title")
+    p_add.add_argument("--company", default=None, help="company name")
+    p_add.add_argument("--url", default="", help="link to the posting or its form")
+    p_add.add_argument("--location", default="", help="where the job is")
+    p_add.add_argument(
+        "--description-file", "-f", default=None,
+        help="read the description from this file ('-' for stdin); "
+             "otherwise paste it when asked",
+    )
+
+    p_enrich = sub.add_parser(
+        "enrich",
+        help="fetch the full text of Adzuna postings the API cut to 500 chars",
+    )
+    p_enrich.add_argument(
+        "job", nargs="*",
+        help="job fingerprints; omit for every live Adzuna job that is cut short",
+    )
+    p_enrich.add_argument("--limit", type=int, default=None)
+    p_enrich.add_argument(
+        "--headless", action="store_true",
+        help="no visible window (Adzuna's bot check usually blocks this)",
     )
 
     p_apply = sub.add_parser(
@@ -419,6 +508,8 @@ COMMANDS = {
     "ingest": cmd_ingest,
     "score": cmd_score,
     "tailor": cmd_tailor,
+    "add": cmd_add,
+    "enrich": cmd_enrich,
     "apply": cmd_apply,
     "rerender": cmd_rerender,
     "untailor": cmd_untailor,

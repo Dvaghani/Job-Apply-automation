@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 
 from ..models import Job, strip_html
-from .base import SourceError, fetch_json
+from .base import NotFound, SourceError, fetch_json
 
 log = logging.getLogger(__name__)
 
@@ -107,3 +108,77 @@ def _parse(item: dict) -> Job:
         posted_at=item.get("created"),
         raw=item,
     )
+
+
+# --- full descriptions -----------------------------------------------------
+#
+# The search API cuts every description to about 500 characters and ends it
+# with an ellipsis — far too little to tailor a resume from. The full text is
+# on the listing page, but that page sits behind a bot check that answers 403
+# to plain HTTP and to a headless browser alike. A visible browser gets
+# through, so that is what `read_description` expects to be handed.
+
+API_DESCRIPTION_LIMIT = 500
+
+_ADZUNA_HOST = re.compile(r"https?://(?:www\.)?(adzuna\.[a-z.]+)/", re.I)
+
+# The heading Adzuna puts above the text, which is not part of the posting.
+_BODY_HEADINGS = {"description", "beschreibung", "stellenbeschreibung"}
+
+
+def is_truncated(description: str | None) -> bool:
+    """True for a description the search API cut short."""
+    text = (description or "").rstrip()
+    return (
+        len(text) <= API_DESCRIPTION_LIMIT + 20
+        and text.endswith(("…", "..."))
+    )
+
+
+def detail_url(url: str, source_id: str) -> str | None:
+    """The listing page for a job, on the same Adzuna country site.
+
+    Stored URLs are either `/details/<id>` or a `/land/ad/<id>` redirect
+    carrying a signed token; the details page is the one with the text.
+    """
+    match = _ADZUNA_HOST.match(url or "")
+    if not match or not str(source_id or "").isdigit():
+        return None
+    return f"https://www.{match.group(1).lower()}/details/{source_id}"
+
+
+def clean_body(text: str) -> str:
+    """Tidy the listing's text: drop Adzuna's heading, collapse blank runs."""
+    lines = [line.strip() for line in (text or "").splitlines()]
+    while lines and (not lines[0] or lines[0].lower().rstrip(":") in _BODY_HEADINGS):
+        lines.pop(0)
+    out: list[str] = []
+    for line in lines:
+        if line or (out and out[-1]):
+            out.append(line)
+    return "\n".join(out).strip()
+
+
+def read_description(page, url: str, timeout_ms: int = 20_000) -> str:
+    """Open a listing in a Playwright page and return its full description.
+
+    Raises SourceError when the page is blocked, gone, or has no body.
+    """
+    try:
+        response = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+    except Exception as exc:
+        raise SourceError(f"could not load {url}: {str(exc)[:80]}") from exc
+    if response is not None and response.status == 403:
+        raise SourceError("Adzuna refused the request (bot check) — needs a visible browser")
+    if response is not None and response.status == 404:
+        raise NotFound(f"{url} is gone")
+
+    body = page.locator("section.adp-body").first
+    try:
+        body.wait_for(state="attached", timeout=timeout_ms)
+        text = clean_body(body.inner_text())
+    except Exception as exc:
+        raise SourceError(f"no description on {url} — the listing may have expired") from exc
+    if not text:
+        raise SourceError(f"empty description on {url}")
+    return text

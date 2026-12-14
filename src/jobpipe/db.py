@@ -128,6 +128,58 @@ def upsert_job(conn: sqlite3.Connection, job: Job) -> str:
     return "inserted"
 
 
+def set_description(conn: sqlite3.Connection, fingerprint: str, description: str) -> None:
+    """Replace a job's description — with the full text, once it is known."""
+    conn.execute(
+        "UPDATE jobs SET description = ? WHERE fingerprint = ?",
+        (description, fingerprint),
+    )
+
+
+def add_manual(conn: sqlite3.Connection, job: Job) -> str:
+    """Store a job you pasted in yourself, approved and ready to tailor.
+
+    Returns "inserted" or "updated". Unlike `upsert_job`, an existing row
+    *is* changed: the same role already fetched from a board (often with a
+    cut-off description) gets the pasted text, because you pasting it is a
+    more deliberate act than any source run. Its status becomes approved —
+    adding a job by hand is saying yes to it — unless it was already applied
+    to, which is not something to walk back.
+    """
+    fp = job.fingerprint()
+    existing = get(conn, fp)
+    if existing is None:
+        now = utcnow()
+        conn.execute(
+            """
+            INSERT INTO jobs (
+                fingerprint, source, source_id, company, title, url, location,
+                description, remote, status, first_seen, last_seen, decided_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                fp, job.source, job.source_id, job.company, job.title, job.url,
+                job.location, job.description, int(job.is_remote()),
+                STATUS_APPROVED, now, now, now,
+            ),
+        )
+        return "inserted"
+
+    conn.execute(
+        """
+        UPDATE jobs
+        SET description = ?,
+            url = CASE WHEN ? != '' THEN ? ELSE url END,
+            location = CASE WHEN ? != '' THEN ? ELSE location END
+        WHERE fingerprint = ?
+        """,
+        (job.description, job.url, job.url, job.location, job.location, fp),
+    )
+    if existing["status"] != STATUS_APPLIED:
+        set_status(conn, fp, STATUS_APPROVED)
+    return "updated"
+
+
 def reject_by_filter(conn: sqlite3.Connection, fingerprint: str, reason: str) -> None:
     conn.execute(
         "UPDATE jobs SET status = ?, filter_reason = ?, decided_at = ? WHERE fingerprint = ?",
@@ -296,6 +348,23 @@ def below_threshold(conn: sqlite3.Connection, min_score: int = 0) -> list[sqlite
             ORDER BY score DESC, first_seen DESC
             """,
             (STATUS_SCORED, min_score),
+        )
+    )
+
+
+def with_source(
+    conn: sqlite3.Connection, source: str, statuses: tuple[str, ...]
+) -> list[sqlite3.Row]:
+    """Jobs from one source in the given statuses, best first."""
+    marks = ",".join("?" * len(statuses))
+    return list(
+        conn.execute(
+            f"""
+            SELECT * FROM jobs
+            WHERE source = ? AND status IN ({marks})
+            ORDER BY COALESCE(score, 0) DESC, first_seen DESC
+            """,
+            (source, *statuses),
         )
     )
 

@@ -8,29 +8,37 @@ the bullets are addressable.
 
 from __future__ import annotations
 
+import base64
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+log = logging.getLogger(__name__)
 
 
 class ResumeError(RuntimeError):
     pass
 
 
+# What both pdflatex and a browser can place on the page.
+PHOTO_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
+
 # Section headings per output language. A German resume under English
 # headings reads as a translation accident, and "Present" in a date range
 # gives it away immediately.
 HEADINGS = {
     "en": {
-        "summary": "Summary", "experience": "Experience", "projects": "Projects",
-        "skills": "Skills", "education": "Education", "languages": "Languages",
-        "present": "Present",
+        "summary": "Summary", "experience": "Professional Experience", "projects": "Projects",
+        "skills": "Technical Skills", "education": "Education", "languages": "Languages",
+        "interests": "Interests", "present": "Present",
     },
     "de": {
         "summary": "Profil", "experience": "Berufserfahrung", "projects": "Projekte",
-        "skills": "Kenntnisse", "education": "Ausbildung", "languages": "Sprachen",
-        "present": "heute",
+        "skills": "Technische Kenntnisse", "education": "Akademische Ausbildung", "languages": "Sprachen",
+        "interests": "Interessen", "present": "heute",
     },
 }
 
@@ -50,10 +58,16 @@ class Role:
     end: str = ""
     location: str = ""
     highlights: list[str] = None  # type: ignore[assignment]
+    # (name, index of its first bullet) for a role split into named blocks of
+    # work. The highlights stay one flat list, so a bullet's index still
+    # addresses it the way tailoring and verification expect.
+    groups: list[tuple[str, int]] = None  # type: ignore[assignment]
 
     def __post_init__(self):
         if self.highlights is None:
             self.highlights = []
+        if self.groups is None:
+            self.groups = []
 
     @property
     def dates(self) -> str:
@@ -75,10 +89,32 @@ class Resume:
     # Defaulted so it trails `raw`: appending here keeps every existing
     # positional construction of Resume working.
     languages: list[dict] = field(default_factory=list)
+    # Where the master was read from: `basics.image` is relative to it.
+    source: Path | None = None
 
     @property
     def name(self) -> str:
         return self.basics.get("name", "")
+
+    @property
+    def photo_path(self) -> Path | None:
+        """The headshot named by `basics.image`, if it can be printed."""
+        image = str(self.basics.get("image") or "").strip()
+        if not image:
+            return None
+        path = Path(image)
+        if not path.is_absolute() and self.source is not None:
+            path = self.source.parent / path
+        if not path.is_file() or path.suffix.lower() not in PHOTO_TYPES:
+            log.warning("basics.image %s is not a usable photo; leaving it out", image)
+            return None
+        return path
+
+    @property
+    def photo_file(self) -> str:
+        """The photo's name beside the .tex that includes it."""
+        path = self.photo_path
+        return f"photo{path.suffix.lower()}" if path else ""
 
     def all_skill_keywords(self) -> list[str]:
         out: list[str] = []
@@ -127,6 +163,10 @@ def load(path: str | Path) -> Resume:
                 end=item.get("endDate", ""),
                 location=item.get("location", ""),
                 highlights=[str(h) for h in highlights],
+                groups=[
+                    (str(g.get("name") or ""), int(g.get("start") or 0))
+                    for g in item.get("highlightGroups") or []
+                ],
             )
         )
 
@@ -144,21 +184,16 @@ def load(path: str | Path) -> Resume:
         projects=data.get("projects") or [],
         raw=data,
         languages=data.get("languages") or [],
+        source=p,
     )
 
 
-# Abbreviated months, per language. A master stores "2023-07" because it is
-# machine-readable; a resume that prints it that way looks machine-written.
-SHORT_MONTHS = {
-    "en": ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
-           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
-    "de": ["Jan.", "Feb.", "Mär.", "Apr.", "Mai", "Jun.",
-           "Jul.", "Aug.", "Sep.", "Okt.", "Nov.", "Dez."],
-}
-
-
 def format_month(value: str, language: str = "en") -> str:
-    """Turn "2023-07" into "Jul 2023". Anything else is passed through."""
+    """Turn "2023-07" into "07/2023". Anything else is passed through.
+
+    A master stores "2023-07" because it is machine-readable; the resume
+    prints the numeric form in every language.
+    """
     text = (value or "").strip()
     parts = text.split("-")
     if len(parts) < 2:
@@ -169,7 +204,7 @@ def format_month(value: str, language: str = "en") -> str:
         return text
     if not 1 <= month <= 12:
         return text
-    return f"{SHORT_MONTHS.get(language, SHORT_MONTHS['en'])[month - 1]} {year}"
+    return f"{month:02d}/{year}"
 
 
 def role_dates(role: Role, language: str = "en") -> str:
@@ -194,9 +229,8 @@ PROJECT_BLURB_CHARS = 90
 # fragments until the blurb is long enough to be a phrase rather than a title.
 MIN_BLURB_CHARS = 15
 
-# Bullets per project. The master is a superset by design; a thesis with
-# eight bullets of measurements is a lab report, not a resume entry.
-PROJECT_BULLET_LIMIT = 3
+# Bullets per project used to be capped at 3. Every generated resume now
+# prints the master's projects in full, so the master itself is the limit.
 
 
 def project_blurb(description: str) -> str:
@@ -217,11 +251,11 @@ def project_blurb(description: str) -> str:
 def resolve_projects(resume: Resume, tailored) -> list[tuple[dict, list[str]]]:
     """The (project, bullets) pairs to render.
 
-    Prefers bullets the model rewrote for this posting. Falls back to the
-    master's own text when the model didn't tailor projects — selection
-    only, verbatim, which cannot introduce a claim. Either way the bullet
-    count is capped: an untailored master must not be able to spend a page
-    on one project.
+    Prefers bullets the model rewrote for this posting, and falls back to the
+    master's own text — selection only, verbatim, which cannot introduce a
+    claim. Nothing is capped: the resume carries the master's projects whole,
+    and `tailor.complete_from_master` has already restored anything the model
+    left out.
     """
     tailored_projects = list(getattr(tailored, "projects", None) or [])
     if tailored_projects:
@@ -230,7 +264,7 @@ def resolve_projects(resume: Resume, tailored) -> list[tuple[dict, list[str]]]:
             index = item.project_index
             if not 0 <= index < len(resume.projects):
                 continue  # reported by verify
-            bullets = [b.text for b in item.bullets][:PROJECT_BULLET_LIMIT]
+            bullets = [b.text for b in item.bullets]
             if bullets:
                 out.append((resume.projects[index], bullets))
         if out:
@@ -245,10 +279,26 @@ def resolve_projects(resume: Resume, tailored) -> list[tuple[dict, list[str]]]:
         picked = [resume.projects[i] for i in wanted if 0 <= i < len(resume.projects)]
         projects = picked or resume.projects
 
-    return [
-        (p, list(p.get("highlights") or [])[:PROJECT_BULLET_LIMIT])
-        for p in projects
-    ]
+    return [(p, list(p.get("highlights") or [])) for p in projects]
+
+
+def role_bullet_groups(role: Role, bullets: list) -> list[tuple[str, list]]:
+    """A role's tailored bullets under the master's named blocks of work.
+
+    Each bullet goes back to the block its `source_index` came from. Blocks
+    print in the order the tailoring first reached them, so what it ranked
+    highest stays on top; a role with no blocks is one unnamed group.
+    """
+    if not role.groups:
+        return [("", list(bullets))]
+    grouped: dict[str, list] = {}
+    for bullet in bullets:
+        name = role.groups[0][0]
+        for candidate, start in role.groups:
+            if bullet.source_index >= start:
+                name = candidate
+        grouped.setdefault(name, []).append(bullet)
+    return list(grouped.items())
 
 
 def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
@@ -279,9 +329,6 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
     if contact:
         lines += ["", " · ".join(contact)]
 
-    if tailored.summary:
-        lines += ["", "## " + h["summary"], "", tailored.summary]
-
     selected = {r.role_index: r for r in tailored.roles}
     if selected:
         lines += ["", "## " + h["experience"]]
@@ -295,26 +342,16 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
             )
             if meta:
                 lines += [f"*{meta}*"]
-            lines += [""]
-            lines += [f"- {bullet.text}" for bullet in chosen.bullets]
+            for name, bullets in role_bullet_groups(role, chosen.bullets):
+                lines += [""]
+                if name:
+                    lines += [f"*{name}*", ""]
+                lines += [f"- {bullet.text}" for bullet in bullets]
 
     # Everything below is copied from the master, not rewritten by the model.
     # That is deliberate: it is the reason these sections need no verification
     # pass — there is no route by which a project or a thesis could acquire a
     # claim you did not write yourself.
-    entries = resolve_projects(resume, tailored)
-    if entries:
-        lines += ["", "## " + h["projects"]]
-        for project, bullets in entries:
-            lines += ["", f"### {project.get('name', '')}"]
-            blurb = project_blurb(project.get("description", ""))
-            if blurb:
-                lines += [f"*{blurb}*", ""]
-            lines += [f"- {item}" for item in bullets]
-
-    if tailored.selected_skills:
-        lines += ["", "## " + h["skills"], "", ", ".join(tailored.selected_skills)]
-
     if resume.education:
         lines += ["", "## " + h["education"]]
         for edu in resume.education:
@@ -338,6 +375,12 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
             # being dropped entirely.
             if edu.get("summary"):
                 lines += ["", edu["summary"]]
+            if edu.get("highlights"):
+                lines += [""]
+                lines += [f"- {item}" for item in edu["highlights"]]
+
+    if tailored.selected_skills:
+        lines += ["", "## " + h["skills"], "", ", ".join(tailored.selected_skills)]
 
     if resume.languages:
         spoken = ", ".join(
@@ -348,6 +391,24 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
         if spoken:
             lines += ["", "## " + h["languages"], "", spoken]
 
+    entries = resolve_projects(resume, tailored)
+    if entries:
+        lines += ["", "## " + h["projects"]]
+        for project, bullets in entries:
+            lines += ["", f"### {project.get('name', '')}"]
+            blurb = project_blurb(project.get("description", ""))
+            if blurb:
+                lines += [f"*{blurb}*"]
+            stack = [str(k) for k in project.get("keywords") or [] if k]
+            if stack:
+                lines += [f"*{', '.join(stack)}*"]
+            lines += [""]
+            lines += [f"- {item}" for item in bullets]
+
+    interests = resume_interests(resume)
+    if interests:
+        lines += ["", "## " + h["interests"], "", ", ".join(interests)]
+
     return "\n".join(lines).strip() + "\n"
 
 
@@ -356,18 +417,20 @@ HTML_SHELL = """<!doctype html>
 <title>{name} — {role}</title>
 <style>
   body {{ max-width: 7.5in; margin: 0 auto; padding: 0.5in;
-         font: 10.5pt/1.38 Georgia, "Times New Roman", serif; color: #111;
+         font: 10pt/1.275 "Open Sans", Arial, sans-serif; color: #000;
          /* Never strand a single line across a page break. */
          orphans: 2; widows: 2; }}
-  h1 {{ font-size: 19pt; margin: 0 0 1px; letter-spacing: -0.01em; }}
-  h2 {{ font-size: 10pt; text-transform: uppercase; letter-spacing: 0.09em;
-        color: #333; border-bottom: 0.7pt solid #999; padding-bottom: 2px;
-        margin: 14px 0 6px; }}
-  h3 {{ font-size: 11pt; margin: 9px 0 0; }}
+  h1 {{ font-size: 21pt; margin: 0 0 6px; }}
+  h2 {{ font-size: 12pt; letter-spacing: 0.03em; clear: both;
+        border-bottom: 0.8pt solid #000; padding-bottom: 2px;
+        margin: 16px 0 6px; }}
+  h3 {{ font-size: 10pt; margin: 9px 0 0; }}
+  .photo {{ float: right; width: 97.5pt; height: 97.5pt; border-radius: 6pt;
+            margin-left: 14pt; object-fit: cover; }}
   p, li {{ margin: 2px 0; }}
-  em {{ color: #555; font-size: 9.5pt; font-style: normal; }}
+  em {{ font-style: italic; }}
   ul {{ margin: 3px 0 0; padding-left: 16px; }}
-  .contact {{ color: #444; font-size: 9.5pt; margin-bottom: 2px; }}
+  .contact {{ line-height: 1.9; margin-bottom: 2px; }}
 
   /* A heading alone at the foot of a page, or an entry split from its own
      title, is what makes a generated resume look generated. */
@@ -382,9 +445,21 @@ HTML_SHELL = """<!doctype html>
     @page {{ margin: 0.5in 0.55in; }}
   }}
 </style></head><body>
-{body}
+{photo}{body}
 </body></html>
 """
+
+
+def _photo_html(resume: Resume) -> str:
+    """The photo inlined, so the page stays one file however it is served."""
+    path = resume.photo_path
+    if path is None:
+        return ""
+    data = base64.b64encode(path.read_bytes()).decode("ascii")
+    return (
+        f'<img class="photo" alt="" '
+        f'src="data:{PHOTO_TYPES[path.suffix.lower()]};base64,{data}">\n'
+    )
 
 
 def render_html(
@@ -427,7 +502,7 @@ def render_html(
 
     return HTML_SHELL.format(
         name=_escape(resume.name), role=_escape(job_title),
-        lang=language, body="\n".join(out),
+        lang=language, photo=_photo_html(resume), body="\n".join(out),
     )
 
 
@@ -468,14 +543,17 @@ LETTER_SHELL = """<!doctype html>
 <title>{name} — {subject}</title>
 <style>
   body {{ max-width: 7.5in; margin: 0 auto; padding: 0.8in 0.7in;
-         font: 11pt/1.6 Georgia, "Times New Roman", serif; color: #111; }}
-  .sender {{ font-size: 10pt; color: #444; margin-bottom: 28px; }}
-  .sender b {{ display: block; font-size: 12pt; color: #111; margin-bottom: 2px; }}
-  .to {{ margin-bottom: 18px; }}
-  .date {{ margin-bottom: 26px; }}
-  .subject {{ font-weight: bold; margin-bottom: 22px; }}
-  p {{ margin: 0 0 12px; text-align: justify; }}
-  @media print {{ body {{ padding: 0.6in; }} @page {{ margin: 0.6in; }} }}
+         font: 10.5pt/1.5 Arial, "Liberation Sans", Helvetica, sans-serif; color: #111; }}
+  .sender {{ margin-bottom: 30px; }}
+  .sender b {{ color: #2B5B8A; font-size: 13pt; }}
+  .to {{ margin-bottom: 10px; }}
+  .date {{ text-align: right; margin-bottom: 18px; }}
+  .subject {{ font-weight: bold; margin-bottom: 16px; }}
+  p {{ margin: 0 0 11px; }}
+  ul {{ margin: 0 0 11px; padding-left: 1.6em; }}
+  li {{ margin: 0 0 2px; padding-left: 0.3em; }}
+  strong {{ font-weight: bold; }}
+  @media print {{ body {{ padding: 0; }} @page {{ margin: 0.7in 0.8in; }} }}
 </style></head><body>
 <div class="sender"><b>{name}</b>{contact}</div>
 <div class="to">{company}</div>
@@ -515,14 +593,11 @@ def render_cover_html(
     location = basics.get("location") or {}
     city = location.get("city", "")
 
-    bits = [basics.get("email"), basics.get("phone"), city]
-    contact = " · ".join(_escape(b) for b in bits if b)
-
-    paragraphs = [
-        f"<p>{_escape(block.strip()).replace(chr(10), '<br>')}</p>"
-        for block in (text or "").split("\n\n")
-        if block.strip()
-    ]
+    # One line each, as a letterhead stacks them. The street and postcode
+    # are optional in the master; without them the city stands alone.
+    place = " ".join(b for b in (location.get("postalCode", ""), city) if b)
+    lines = [location.get("address", ""), place, basics.get("email"), basics.get("phone")]
+    contact = "".join(f"<br>{_escape(b)}" for b in lines if b)
 
     return LETTER_SHELL.format(
         lang=language,
@@ -533,8 +608,48 @@ def render_cover_html(
         subject=_escape(
             SUBJECT.get(language, SUBJECT["en"]).format(title=job_title)
         ),
-        body="\n".join(paragraphs),
+        body=letter_body_html(text),
     )
+
+
+_BULLET = re.compile(r"^\s*[-*•]\s+")
+
+
+def letter_body_html(text: str) -> str:
+    """The model's Markdown letter as HTML: paragraphs, bullet lists, bold.
+
+    A blank line ends a paragraph; a single newline stays inside it, so a
+    sign-off and the name under it remain one block. Consecutive bullet
+    lines become one list, and a list may follow its lead-in line with no
+    blank line between them.
+    """
+    out: list[str] = []
+    for block in (text or "").split("\n\n"):
+        para: list[str] = []
+        items: list[str] = []
+
+        def flush_para():
+            if para:
+                out.append(f"<p>{'<br>'.join(para)}</p>")
+                para.clear()
+
+        def flush_items():
+            if items:
+                out.append("<ul>" + "".join(f"<li>{i}</li>" for i in items) + "</ul>")
+                items.clear()
+
+        for line in block.strip().split("\n"):
+            if not line.strip():
+                continue
+            if _BULLET.match(line):
+                flush_para()
+                items.append(_inline(_BULLET.sub("", line, count=1).strip()))
+            else:
+                flush_items()
+                para.append(_inline(line.strip()))
+        flush_para()
+        flush_items()
+    return "\n".join(out)
 
 
 # --- LaTeX -----------------------------------------------------------------
@@ -543,8 +658,9 @@ def render_cover_html(
 # above stays: it is what `write_outputs` falls back to on a machine with no
 # TeX installed, and it is what the dashboard links to for a quick read.
 #
-# Layout follows the sb2nov resume (MIT), with a two-column header so the
-# photo sits beside the contact block rather than above it.
+# The layout reproduces the candidate's own FlowCV resume: Open Sans in black,
+# a headshot top right, contact details behind icons, and sections under a
+# solid black rule, with no summary and no footer.
 
 # Every character that would otherwise be a compile error, and the en dash
 # role_dates() produces.
@@ -556,6 +672,8 @@ _LATEX_ESCAPES = str.maketrans({
     # An en dash is valid UTF-8 source under inputenc, but LaTeX's own
     # spelling is what the rest of the template uses.
     "–": "--",
+    # Not in T1 and not mapped by inputenc: a compile error if left bare.
+    "→": r"$\rightarrow$", "≈": r"$\approx$",
 })
 
 
@@ -576,100 +694,89 @@ def latex_escape(text: str) -> str:
 _LATEX_PREAMBLE = r"""%-------------------------
 % Generated by jobpipe -- do not edit by hand.
 % Edit resume.json (the master) or the renderer in src/jobpipe/resume.py.
-% Based off of: https://github.com/sb2nov/resume  (MIT)
-%
-% PHOTO: expects "@PHOTO@" beside this file. If it is missing a
-% placeholder box is drawn instead, so the document still compiles.
 %-------------------------
-\documentclass[letterpaper,11pt]{article}
+\documentclass[a4paper,10pt]{article}
 
-\usepackage{latexsym}
-\usepackage[empty]{fullpage}
-\usepackage{titlesec}
-\usepackage{marvosym}
-\usepackage[usenames,dvipsnames]{color}
-\usepackage{verbatim}
-\usepackage{enumitem}
-\usepackage[hidelinks]{hyperref}
-\usepackage{fancyhdr}
+\usepackage[a4paper,left=12mm,right=12mm,top=@TOP@,bottom=@BOTTOM@]{geometry}
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
-\usepackage{lmodern}
+\usepackage{textcomp}
+\usepackage[default]{opensans}
 \usepackage[@BABEL@]{babel}
-\usepackage{tabularx}
-\usepackage{fontawesome5}
-\usepackage{multicol}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{needspace}
+\usepackage{array}
 \usepackage{graphicx}
-\setlength{\multicolsep}{-3.0pt}
-\setlength{\columnsep}{-1pt}
+\usepackage{tikz}
+\usepackage{fontawesome5}
+\usepackage{accsupp}
+\usepackage[hidelinks]{hyperref}
 \input{glyphtounicode}
 
-\pagestyle{fancy}
-\fancyhf{}
-\fancyfoot{}
-\renewcommand{\headrulewidth}{0pt}
-\renewcommand{\footrulewidth}{0pt}
-
-% Margins
-\addtolength{\oddsidemargin}{-0.6in}
-\addtolength{\evensidemargin}{-0.5in}
-\addtolength{\textwidth}{1.19in}
-\addtolength{\topmargin}{-.7in}
-\addtolength{\textheight}{1.4in}
-
+\pagestyle{empty}
 \urlstyle{same}
 \raggedbottom
 \raggedright
-\setlength{\tabcolsep}{0in}
-
-\titleformat{\section}{
-  \vspace{-4pt}\scshape\raggedright\large\bfseries
-}{}{0em}{}[\color{black}\titlerule \vspace{-5pt}]
+\setlength{\parindent}{0pt}
+\setlength{\tabcolsep}{0pt}
 
 % Keep the generated PDF machine-readable, so an ATS parses it.
 \pdfgentounicode=1
 
 % f-ligatures are extracted by many CV parsers as "workow", "verication",
 % "eciency". Disabling them guarantees clean text extraction.
-\usepackage[expansion=false]{microtype}
+\usepackage[expansion=false,protrusion=false,tracking=true]{microtype}
 \DisableLigatures[f]{encoding = *, family = *}
+
+\titleformat{\section}{\needspace{5\baselineskip}\fontsize{12pt}{15pt}\selectfont\bfseries}{}{0em}{\textls[30]}%
+  [\vspace{1pt}{\titlerule[0.8pt]}]
+\titlespacing*{\section}{0pt}{@SECBEFORE@}{@SECAFTER@}
+
+\setlist[itemize]{leftmargin=9pt, labelsep=4pt, topsep=@TOPSEP@, itemsep=@ITEMSEP@,
+  parsep=0pt, partopsep=0pt, label={\raisebox{-0.8pt}{\fontsize{14pt}{10pt}\selectfont\textbullet}}}
 
 %-------------------------
 % Custom commands
-\newcommand{\resumeItem}[1]{
-  \item\small{
-    {#1 \vspace{-2pt}}
-  }
+% An entry heading: title and dates on one line, subtitle and place below.
+% Never strand a heading at the foot of a page, apart from what it heads.
+\newcommand{\resumeEntry}[4]{%
+  \needspace{4\baselineskip}%
+  \textbf{#1}\hfill #2\par\nopagebreak
+  \ifx\relax#3\relax\else\textit{#3}\hfill #4\par\nopagebreak\fi
 }
-
-\newcommand{\resumeSubheading}[4]{
-  \vspace{-2pt}\item
-    \begin{tabular*}{1.0\textwidth}[t]{l@{\extracolsep{\fill}}r}
-      \textbf{#1} & \textbf{\small #2} \\
-      \textit{\small#3} & \textit{\small #4} \\
-    \end{tabular*}\vspace{-7pt}
-}
-
-% p-column, not l: a project description is free text from the master and
-% has to wrap rather than run off the right edge.
-\newcommand{\resumeProjectHeading}[2]{
-    \item
-    \begin{tabular*}{1.0\textwidth}{@{}p{0.8\textwidth}@{\extracolsep{\fill}}r@{}}
-      \small\raggedright#1 & \textbf{\small #2}\\
-    \end{tabular*}\vspace{-5pt}
-}
-
-\renewcommand\labelitemi{$\vcenter{\hbox{\tiny$\bullet$}}$}
-\renewcommand\labelitemii{$\vcenter{\hbox{\tiny$\bullet$}}$}
-
-\newcommand{\resumeSubHeadingListStart}{\begin{itemize}[leftmargin=0.0in, label={}]}
-\newcommand{\resumeSubHeadingListEnd}{\end{itemize}}
-\newcommand{\resumeItemListStart}{\begin{itemize}}
-\newcommand{\resumeItemListEnd}{\end{itemize}\vspace{-5pt}}
+\newcommand{\resumeEntryGap}{\vspace{@ENTRYGAP@}}
+\newcommand{\resumeGroupGap}{\vspace{@GROUPGAP@}}
+% The icon carries no text of its own: a parser reading the PDF would
+% otherwise pick up its glyph as a stray character before each detail.
+\newcommand{\contactItem}[2]{\mbox{\makebox[15.5pt][l]{\BeginAccSupp{method=plain,ActualText={ }}\fontsize{9pt}{9pt}\selectfont #1\EndAccSupp{}}#2}\hskip 14pt\relax}
+\newsavebox{\resumeKeepBox}
 
 %%%%%%  RESUME STARTS HERE  %%%%%%
 \begin{document}
+\fontsize{@BODY@}{@LEADING@}\selectfont
 """
+
+# Spacing presets, loosest first. Level 0 is the FlowCV resume's own spacing;
+# each later level tightens line, bullet and section spacing a little, so a
+# resume that would spill onto a third page is rebuilt one notch tighter
+# instead.
+DENSITY = [
+    {"BODY": "10pt", "LEADING": "12.75pt", "ITEMSEP": "0pt", "TOPSEP": "0pt",
+     "SECBEFORE": "15pt", "SECAFTER": "6pt", "ENTRYGAP": "6pt", "GROUPGAP": "4pt",
+     "ROWGAP": "8pt", "TOP": "14mm", "BOTTOM": "12mm"},
+    {"BODY": "10pt", "LEADING": "12.2pt", "ITEMSEP": "0pt", "TOPSEP": "0pt",
+     "SECBEFORE": "12pt", "SECAFTER": "5pt", "ENTRYGAP": "5pt", "GROUPGAP": "3pt",
+     "ROWGAP": "6pt", "TOP": "13mm", "BOTTOM": "10mm"},
+    {"BODY": "9.5pt", "LEADING": "11.7pt", "ITEMSEP": "0pt", "TOPSEP": "0pt",
+     "SECBEFORE": "10pt", "SECAFTER": "4pt", "ENTRYGAP": "4pt", "GROUPGAP": "2.5pt",
+     "ROWGAP": "5pt", "TOP": "12mm", "BOTTOM": "10mm"},
+    {"BODY": "9pt", "LEADING": "11pt", "ITEMSEP": "0pt", "TOPSEP": "0pt",
+     "SECBEFORE": "8pt", "SECAFTER": "3.5pt", "ENTRYGAP": "3.5pt", "GROUPGAP": "2pt",
+     "ROWGAP": "4pt", "TOP": "12mm", "BOTTOM": "10mm"},
+]
+
 
 # babel's language name, not the config's two-letter code.
 _BABEL = {"en": "english", "de": "ngerman"}
@@ -677,99 +784,101 @@ _BABEL = {"en": "english", "de": "ngerman"}
 def _display_url(url: str) -> str:
     """The scheme-free form a resume shows: github.com/x, not https://github.com/x/.
 
-    "https://" is redundant on a printed resume and, worse, an icon-font
-    glyph in front of a generic word like "LinkedIn" is what this function
-    replaces — a PDF text extractor reads the glyph stream, not the
-    `\\href` target, so "LinkedIn" alone told an ATS nothing. The domain
-    and path are the only part worth showing: self-describing as LinkedIn
-    vs. GitHub, and the one piece of information a recruiter or parser can
-    actually use.
+    "https://" and "www." are redundant on a printed resume, and a generic
+    label like "LinkedIn" tells an ATS nothing: a PDF text extractor reads
+    the glyph stream, not the `\\href` target. The domain and path are the
+    only part worth showing — self-describing, and the one piece of
+    information a recruiter or parser can actually use.
     """
-    return re.sub(r"^https?://", "", url.strip()).rstrip("/")
+    shown = re.sub(r"^https?://", "", url.strip()).rstrip("/")
+    return re.sub(r"^www\.", "", shown)
+
+
+# Each network's icon; anything else gets a plain link symbol.
+_PROFILE_ICONS = {"linkedin": r"\faLinkedin", "xing": r"\faXing", "github": r"\faGithub"}
+
+# Side of the square headshot and the gap to its left, as FlowCV sets them.
+_PHOTO_SIZE = "97.5pt"
+_PHOTO_GAP = "14pt"
 
 
 def _profile_link(profile: dict) -> str:
-    """The profile URL itself, underlined and linked — no icon, no label."""
+    """The profile URL behind its network's icon, linked."""
     url = (profile.get("url") or "").strip()
     if not url:
         return ""
+    icon = _PROFILE_ICONS.get(
+        (profile.get("network") or "").strip().lower(), r"\faLink"
+    )
     shown = latex_escape(_display_url(url))
-    return f"\\href{{{latex_escape(url)}}}{{\\underline{{{shown}}}}}"
+    return f"\\contactItem{{{icon}}}{{\\href{{{latex_escape(url)}}}{{{shown}}}}}"
 
 
-def _latex_header(resume: Resume, photo: str) -> list[str]:
-    """Name and contact block on the left, photo on the right."""
+def _latex_header(resume: Resume) -> list[str]:
+    """Name and contact details on the left, the headshot on the right."""
     b = resume.basics
-    lines = [
-        r"%----------HEADING----------",
-        r"\begin{minipage}[c]{0.74\textwidth}",
-        r"    \raggedright",
-        f"    {{\\Huge \\scshape {latex_escape(b.get('name', ''))}}} \\\\ \\vspace{{4pt}}",
-    ]
-    if b.get("label"):
-        lines.append(
-            f"    {{\\large {latex_escape(b['label'])}}} \\\\ \\vspace{{6pt}}"
-        )
-
     contact = []
-    if b.get("phone"):
-        contact.append(
-            f"\\raisebox{{-0.1\\height}}\\faPhone\\ {latex_escape(b['phone'])}"
-        )
     if b.get("email"):
         email = latex_escape(b["email"])
-        contact.append(
-            f"\\href{{mailto:{email}}}"
-            f"{{\\raisebox{{-0.2\\height}}\\faEnvelope\\ \\underline{{{email}}}}}"
-        )
-    if contact:
-        lines.append("    \\small " + " ~ ".join(contact) + r" \\ \vspace{3pt}")
-
-    links = [link for link in (
-        _profile_link(p) for p in b.get("profiles") or []
-    ) if link]
-    if links:
-        lines.append("    \\small " + " ~ ".join(links) + r" \\ \vspace{3pt}")
-
+        contact.append(f"\\contactItem{{\\faEnvelope}}{{\\href{{mailto:{email}}}{{{email}}}}}")
+    if b.get("phone"):
+        contact.append(f"\\contactItem{{\\faPhone}}{{{latex_escape(b['phone'])}}}")
     location = b.get("location") or {}
     where = ", ".join(
         x for x in [
-            location.get("address"), location.get("postalCode"),
-            location.get("city"), location.get("region"),
+            location.get("address"),
+            " ".join(y for y in [location.get("postalCode"), location.get("city")] if y),
+            location.get("region"),
         ] if x
     )
     if where:
-        lines.append(
-            f"    \\small \\raisebox{{-0.2\\height}}\\faMapMarker\\ "
-            f"{latex_escape(where)} \\\\ \\vspace{{3pt}}"
+        contact.append(f"\\contactItem{{\\faMapMarker*}}{{{latex_escape(where)}}}")
+    contact += [link for link in (_profile_link(p) for p in b.get("profiles") or []) if link]
+
+    left = [
+        r"\raggedright",
+        r"{\fontsize{21pt}{26pt}\selectfont\bfseries\textls[15]{"
+        f"{latex_escape(b.get('name', ''))}}}}}\\par\\vspace{{5pt}}",
+    ]
+    if contact:
+        left.append(
+            "{\\fontsize{10pt}{21.6pt}\\selectfont " + "\n".join(contact) + "\\par}"
         )
 
-    # \IfFileExists rather than a hard \includegraphics: the .tex is handed
-    # to the user as a file they can recompile, and a missing headshot should
-    # leave a visible gap to fill, not a broken build.
-    lines += [
-        r"\end{minipage}%",
-        r"\begin{minipage}[c]{0.26\textwidth}",
-        r"    \raggedleft",
-        f"    \\IfFileExists{{{photo}}}",
-        f"        {{\\includegraphics[width=1.15in]{{{photo}}}}}",
-        f"        {{\\framebox[1.15in][c]{{\\rule{{0pt}}{{1.45in}}"
-        f"\\footnotesize {latex_escape(photo)}}}}}",
-        r"\end{minipage}",
-        "",
-        r"\vspace{4pt}",
+    lines = [r"%----------HEADING----------"]
+    photo = resume.photo_file
+    if not photo:
+        return lines + left + [""]
+    return lines + [
+        # Pulls the header up to the top margin; the first line of the page
+        # would otherwise add its own skip above the photo.
+        r"\vspace*{-21pt}",
+        f"\\begin{{minipage}}[t]{{\\dimexpr\\textwidth-{_PHOTO_SIZE}-{_PHOTO_GAP}\\relax}}",
+        r"\vspace{0pt}",
+        *left,
+        r"\end{minipage}\hfill%",
+        f"\\begin{{minipage}}[t]{{{_PHOTO_SIZE}}}",
+        r"\vspace{0pt}",
+        r"\begin{tikzpicture}",
+        f"\\clip[rounded corners=6pt] (0,0) rectangle ({_PHOTO_SIZE},{_PHOTO_SIZE});",
+        f"\\node[anchor=south west,inner sep=0] at (0,0) "
+        f"{{\\includegraphics[width={_PHOTO_SIZE}]{{{photo}}}}};",
+        r"\end{tikzpicture}",
+        r"\end{minipage}\par",
         "",
     ]
-    return lines
 
 
-def _latex_skills(resume: Resume, tailored, heading: str) -> list[str]:
+def _latex_skills(resume: Resume, tailored, heading: str, row_gap: str) -> list[str]:
     """Skills, kept in the master's groups but filtered to the selection.
 
     The tailoring returns one flat, relevance-ordered list. Printing it flat
     loses the grouping that makes a long skills section readable, so the
     selection is mapped back onto the master's own groups; a group with
     nothing selected is dropped entirely.
+
+    The section is set as one box and never splits across a page: what does
+    not fit moves whole to the next page.
     """
     selected = list(tailored.selected_skills or [])
     if not selected:
@@ -797,27 +906,73 @@ def _latex_skills(resume: Resume, tailored, heading: str) -> list[str]:
         s for s in selected
         if s.strip().lower() not in covered and s.strip().lower() not in group_names
     ]
-    if leftover and not rows:
-        rows = [("", leftover)]
-    elif leftover:
+    if leftover:
         rows.append(("", leftover))
 
     lines = [
-        f"\\section{{{latex_escape(heading)}}}",
-        r" \begin{itemize}[leftmargin=0.15in, label={}]",
-        r"    \small{\item{",
+        r"\begin{lrbox}{\resumeKeepBox}\begin{minipage}{\textwidth}\raggedright",
     ]
-    for name, keywords in rows:
-        body = latex_escape(", ".join(str(k) for k in keywords))
+    for n, (name, keywords) in enumerate(rows):
+        if n:
+            lines.append(f"\\vspace{{{row_gap}}}")
         if name:
-            lines.append(
-                f"     \\resumeItem{{\\textbf{{{latex_escape(name)}}}"
-                f"{{: {body}}}}} \\\\"
-            )
-        else:
-            lines.append(f"     \\resumeItem{{{body}}} \\\\")
-    lines += [r"    }}", r" \end{itemize}", r" \vspace{-16pt}", "", r"\hfill", ""]
+            lines.append(f"\\textbf{{{latex_escape(name)}}}\\par")
+        lines.append(" • ".join(latex_escape(str(k)) for k in keywords) + r"\par")
+    lines += [
+        r"\end{minipage}\end{lrbox}",
+        r"\needspace{\dimexpr\ht\resumeKeepBox+\dp\resumeKeepBox+40pt\relax}",
+        f"\\section{{{latex_escape(heading)}}}",
+        r"\usebox{\resumeKeepBox}\par",
+        "",
+    ]
     return lines
+
+
+def _latex_grid(cells: list[str], columns: int, gap: float, row_gap: str) -> list[str]:
+    """Cells left to right in equal columns, as Languages and Interests are set."""
+    width = (1 - gap * (columns - 1)) / columns
+    spec = f"@{{\\hspace{{{gap:.3f}\\textwidth}}}}".join(
+        [f">{{\\raggedright\\arraybackslash}}p{{{width:.3f}\\textwidth}}"] * columns
+    )
+    lines = [f"\\begin{{tabular}}{{@{{}}{spec}@{{}}}}"]
+    for start in range(0, len(cells), columns):
+        row = cells[start:start + columns]
+        row += [""] * (columns - len(row))
+        lines.append("  " + " & ".join(row) + f" \\\\[{row_gap}]")
+    lines.append(r"\end{tabular}")
+    return lines
+
+
+def _project_date(project: dict, language: str) -> str:
+    """The year (or month) a project heading carries on its right."""
+    start = format_month(str(project.get("startDate") or ""), language)
+    end = format_month(str(project.get("endDate") or ""), language)
+    if start and end and start != end:
+        return f"{start} -- {end}"
+    return end or start
+
+
+# "Thesis: …", "Recognition: …" — a short label worth setting in bold.
+_LABEL = re.compile(r"^([^:.]{1,30}):\s+")
+
+
+def _labelled(text: str) -> str:
+    """Escape a line, setting a leading "Label:" in bold."""
+    match = _LABEL.match(text or "")
+    if not match:
+        return latex_escape(text)
+    return (
+        f"\\textbf{{{latex_escape(match.group(1))}:}} "
+        f"{latex_escape(text[match.end():])}"
+    )
+
+
+def _latex_bullets(items: list[str]) -> list[str]:
+    return [
+        r"\begin{itemize}",
+        *[f"  \\item {latex_escape(item)}" for item in items],
+        r"\end{itemize}",
+    ]
 
 
 def render_latex(
@@ -825,101 +980,55 @@ def render_latex(
     tailored,
     job_title: str = "",
     language: str = "en",
-    photo: str = "photo.jpg",
+    density: int = 0,
 ) -> str:
     """Render a tailored resume to a standalone LaTeX document.
 
-    `photo` is the image filename as the .tex will reference it — a bare
-    name, resolved beside the .tex file, so the folder stays portable.
-
     Like `render_markdown`, only the bullets the tailoring selected are
     emitted; education, projects and languages are copied from the master.
+    The layout has no summary, so the page opens on the first job.
     """
     h = headings(language)
-    out = [
+    preamble = (
         _LATEX_PREAMBLE
-        .replace("@PHOTO@", photo)
         .replace("@BABEL@", _BABEL.get(language, _BABEL["en"]))
-    ]
-    lines = _latex_header(resume, photo)
-
-    if tailored.summary:
-        lines += [
-            f"\\section{{{latex_escape(h['summary'])}}}",
-            r" \begin{itemize}[leftmargin=0.15in, label={}]",
-            r"    \small{\item{",
-            f"    {latex_escape(tailored.summary)}",
-            r"    }}",
-            r" \end{itemize}",
-            r" \vspace{-14pt}",
-            "",
-            r"\hfill",
-            "",
-        ]
+    )
+    preset = DENSITY[max(0, min(density, len(DENSITY) - 1))]
+    for key, value in preset.items():
+        preamble = preamble.replace(f"@{key}@", value)
+    out = [preamble]
+    lines = _latex_header(resume)
 
     selected = {r.role_index: r for r in tailored.roles}
-    if selected:
-        lines += [
-            f"\\section{{{latex_escape(h['experience'])}}}",
-            r"  \resumeSubHeadingListStart",
-            "",
-        ]
-        for role in resume.roles:
-            chosen = selected.get(role.index)
-            if not chosen or not chosen.bullets:
-                continue
+    chosen_roles = [
+        (role, selected[role.index]) for role in resume.roles
+        if role.index in selected and selected[role.index].bullets
+    ]
+    if chosen_roles:
+        lines.append(f"\\section{{{latex_escape(h['experience'])}}}")
+        for n, (role, chosen) in enumerate(chosen_roles):
+            if n:
+                lines.append(r"\resumeEntryGap")
             lines += [
-                r"    \resumeSubheading",
-                f"      {{{latex_escape(role.name)}}}"
-                f"{{{latex_escape(role_dates(role, language))}}}",
-                f"      {{{latex_escape(role.position)}}}"
+                f"\\resumeEntry{{{latex_escape(role.name)}}}"
+                f"{{{latex_escape(role_dates(role, language))}}}"
+                f"{{{latex_escape(role.position)}}}"
                 f"{{{latex_escape(role.location)}}}",
-                r"      \resumeItemListStart",
             ]
-            lines += [
-                f"        \\resumeItem{{{latex_escape(bullet.text)}}}"
-                for bullet in chosen.bullets
-            ]
-            lines += [r"      \resumeItemListEnd \vspace{6pt}", ""]
-        lines += [r"  \resumeSubHeadingListEnd", r"\vspace{-14pt}", "", r"\hfill", ""]
-
-    entries = resolve_projects(resume, tailored)
-    if entries:
-        lines += [
-            f"\\section{{{latex_escape(h['projects'])}}}",
-            r"    \vspace{-5pt}",
-            r"    \resumeSubHeadingListStart",
-        ]
-        for project, bullets in entries:
-            name = latex_escape(project.get("name", ""))
-            url = (project.get("url") or "").strip()
-            title = (
-                f"\\href{{{latex_escape(url)}}}{{\\textbf{{{name}}}}}"
-                if url else f"\\textbf{{{name}}}"
-            )
-            blurb = project_blurb(project.get("description", ""))
-            if blurb:
-                title += f" $|$ \\emph{{{latex_escape(blurb)}}}"
-            lines += [
-                r"      \resumeProjectHeading",
-                f"          {{{title}}}{{}}",
-                r"          \resumeItemListStart",
-            ]
-            lines += [
-                f"            \\resumeItem{{{latex_escape(item)}}}"
-                for item in bullets
-            ]
-            lines += [r"          \resumeItemListEnd", r"          \vspace{-6pt}"]
-        lines += [r"    \resumeSubHeadingListEnd", r"\vspace{-5pt}", "", r"\hfill", ""]
-
-    lines += _latex_skills(resume, tailored, h["skills"])
+            groups = role_bullet_groups(role, chosen.bullets)
+            for g, (name, bullets) in enumerate(groups):
+                if g:
+                    lines.append(r"\resumeGroupGap")
+                if name:
+                    lines.append(f"\\textit{{{latex_escape(name)}}}\\par\\nopagebreak")
+                lines += _latex_bullets([bullet.text for bullet in bullets])
+            lines.append("")
 
     if resume.education:
-        lines += [
-            f"\\section{{{latex_escape(h['education'])}}}",
-            r"  \resumeSubHeadingListStart",
-        ]
-        for edu in resume.education:
+        lines.append(f"\\section{{{latex_escape(h['education'])}}}")
+        for n, edu in enumerate(resume.education):
+            if n:
+                lines.append(r"\resumeEntryGap")
             degree = " ".join(
                 x for x in [edu.get("studyType"), edu.get("area")] if x
             )
@@ -927,44 +1036,97 @@ def render_latex(
                 format_month(x, language)
                 for x in [edu.get("startDate"), edu.get("endDate")] if x
             )
-            lines += [
-                r"    \resumeSubheading",
-                f"      {{{latex_escape(edu.get('institution', ''))}}}"
-                f"{{{latex_escape(dates)}}}",
-                f"      {{{latex_escape(degree)}}}"
-                f"{{{latex_escape(edu.get('location', ''))}}}",
-            ]
+            lines.append(
+                f"\\resumeEntry{{{latex_escape(degree)}}}{{{latex_escape(dates)}}}"
+                f"{{{latex_escape(edu.get('institution', ''))}}}"
+                f"{{{latex_escape(edu.get('location', ''))}}}"
+            )
             # The thesis lives in the education summary. On a perception or
             # ADAS posting it is often the most relevant line on the page.
             if edu.get("summary"):
-                lines += [
-                    r"      \resumeItemListStart",
-                    f"        \\resumeItem{{{latex_escape(edu['summary'])}}}",
-                    r"      \resumeItemListEnd \vspace{2pt}",
-                ]
-        lines += [r"  \resumeSubHeadingListEnd", r"\vspace{-10pt}", "", r"\hfill", ""]
+                lines.append(f"{_labelled(edu['summary'])}\\par")
+            if edu.get("highlights"):
+                lines += _latex_bullets(edu["highlights"])
+            lines.append("")
 
-    if resume.languages:
-        spoken = " $\\cdot$ ".join(
-            latex_escape(
-                f"{item.get('language', '')} ({item.get('fluency', '')})"
-                .replace(" ()", "")
+    lines += _latex_skills(resume, tailored, h["skills"], preset["ROWGAP"])
+
+    spoken = [
+        f"\\textbf{{{latex_escape(item['language'])}}}\\newline "
+        f"{latex_escape(item.get('fluency', ''))}"
+        for item in resume.languages
+        if item.get("language")
+    ]
+    if spoken:
+        lines += [
+            f"\\section{{{latex_escape(h['languages'])}}}",
+            *_latex_grid(spoken, 2, 0.04, "0pt"),
+            "",
+        ]
+
+    entries = resolve_projects(resume, tailored)
+    if entries:
+        lines.append(f"\\section{{{latex_escape(h['projects'])}}}")
+        for n, (project, bullets) in enumerate(entries):
+            if n:
+                lines.append(r"\resumeEntryGap")
+            lines.append(r"\needspace{5\baselineskip}")
+            lines.append(
+                f"\\textbf{{{latex_escape(project.get('name', ''))}}}"
+                f"\\hfill {latex_escape(_project_date(project, language))}"
+                r"\par\nopagebreak"
             )
-            for item in resume.languages
-            if item.get("language")
-        )
-        if spoken:
-            lines += [
-                f"\\section{{{latex_escape(h['languages'])}}}",
-                r" \begin{itemize}[leftmargin=0.15in, label={}]",
-                r"    \small{\item{",
-                f"     {spoken} \\\\",
-                r"    }}",
-                r" \end{itemize}",
-                r" \vspace{-16pt}",
-                "",
-            ]
+            subtitle = []
+            blurb = project_blurb(project.get("description", ""))
+            if blurb:
+                subtitle.append(latex_escape(blurb))
+            url = (project.get("url") or "").strip()
+            if url:
+                subtitle.append(
+                    f"\\href{{{latex_escape(url)}}}"
+                    f"{{{latex_escape(_display_url(url))}}}"
+                )
+            if subtitle:
+                lines.append(
+                    "{\\itshape " + " $\\cdot$ ".join(subtitle) + "}\\par\\nopagebreak"
+                )
+            # The tech stack, straight from the master: what the project was
+            # built with, set apart so a skim picks it up.
+            stack = [str(k) for k in project.get("keywords") or [] if k]
+            if stack:
+                lines.append(
+                    "{\\itshape "
+                    f"{latex_escape(', '.join(stack))}}}\\par\\nopagebreak"
+                )
+            if len(bullets) == 1:
+                lines.append(f"{latex_escape(bullets[0])}\\par")
+            else:
+                lines += _latex_bullets(bullets)
+            lines.append("")
+
+    interests = resume_interests(resume)
+    if interests:
+        cells = [
+            "\\hangindent=9pt\\hangafter=1\\makebox[9pt][l]{\\raisebox{-0.8pt}{\\fontsize{14pt}{10pt}\\selectfont\\textbullet}}"
+            + latex_escape(name)
+            for name in interests
+        ]
+        lines += [
+            f"\\section{{{latex_escape(h['interests'])}}}",
+            *_latex_grid(cells, 3, 0.035, "4pt"),
+            "",
+        ]
 
     out.append("\n".join(lines))
     out.append("\n\\end{document}\n")
     return "\n".join(out)
+
+
+def resume_interests(resume: Resume) -> list[str]:
+    """JSON Resume `interests`, as plain names."""
+    names = []
+    for item in resume.raw.get("interests") or []:
+        name = item.get("name") if isinstance(item, dict) else item
+        if name:
+            names.append(str(name))
+    return names

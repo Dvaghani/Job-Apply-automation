@@ -234,27 +234,28 @@ def test_adzuna_fetch_forwards_tuning_parameters(monkeypatch):
 
 # --- resume rendering -----------------------------------------------------
 
-def test_a_missing_headshot_is_a_warning(tmp_path):
-    cfg = Config(photo_path=str(tmp_path / "nope.jpg"))
-    checks = doctor.check_resume_rendering(cfg)
-    assert statuses(checks)["headshot"] == doctor.WARN
-    assert "placeholder" in details(checks)["headshot"]
+def test_a_missing_font_package_is_a_warning(monkeypatch):
+    """Without the font package the .tex fails and the HTML fallback ships."""
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(
+        doctor.subprocess, "run",
+        lambda *a, **k: doctor.subprocess.CompletedProcess(a, 1, stdout="", stderr=""),
+    )
+    checks = doctor.check_resume_rendering(Config())
+    assert statuses(checks)["resume font"] == doctor.WARN
 
 
-def test_a_headshot_that_is_there_passes(tmp_path):
-    photo = tmp_path / "me.jpg"
-    photo.write_bytes(b"stub")
-    cfg = Config(photo_path=str(photo))
-    assert statuses(doctor.check_resume_rendering(cfg))["headshot"] == doctor.OK
-
-
-def test_a_headshot_pdflatex_cannot_read_is_flagged(tmp_path):
-    photo = tmp_path / "me.heic"
-    photo.write_bytes(b"stub")
-    cfg = Config(photo_path=str(photo))
-    checks = doctor.check_resume_rendering(cfg)
-    assert statuses(checks)["headshot"] == doctor.WARN
-    assert "pdflatex can include" in details(checks)["headshot"]
+def test_the_font_package_found_passes(monkeypatch):
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(
+        doctor.subprocess, "run",
+        lambda *a, **k: doctor.subprocess.CompletedProcess(
+            a, 0,
+            stdout="/tex/opensans.sty\n/tex/fontawesome5.sty\n/tex/tikz.sty\n/tex/needspace.sty\n",
+            stderr="",
+        ),
+    )
+    assert statuses(doctor.check_resume_rendering(Config()))["resume font"] == doctor.OK
 
 
 def test_no_pdflatex_is_a_warning_not_a_failure(monkeypatch):
@@ -263,3 +264,16 @@ def test_no_pdflatex_is_a_warning_not_a_failure(monkeypatch):
     checks = doctor.check_resume_rendering(Config())
     assert statuses(checks)["pdflatex"] == doctor.WARN
     assert doctor.FAIL not in {s for s, _, _ in checks}
+
+
+def test_one_missing_package_is_named(monkeypatch):
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(
+        doctor.subprocess, "run",
+        lambda *a, **k: doctor.subprocess.CompletedProcess(
+            a, 0, stdout="/tex/opensans.sty\n/tex/fontawesome5.sty\n/tex/tikz.sty\n", stderr=""
+        ),
+    )
+    checks = doctor.check_resume_rendering(Config())
+    detail = {name: text for _, name, text in checks}["resume font"]
+    assert "needspace.sty" in detail

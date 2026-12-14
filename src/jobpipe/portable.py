@@ -14,6 +14,7 @@ the archive holds one complete file.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import zipfile
@@ -27,7 +28,6 @@ PERSONAL_FILES = [
     ("profile.md", "profile_path", "your background, for scoring"),
     ("resume.json", "resume_path", "master resume"),
     ("applicant.yaml", "applicant_path", "form answers"),
-    ("photo.jpg", "photo_path", "headshot for the resume header"),
 ]
 
 # Not carried over: .jobpipe-token. A secret is better regenerated on the new
@@ -47,6 +47,15 @@ def checkpoint(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def _master_photo(master: Path) -> Path | None:
+    try:
+        image = json.loads(master.read_text(encoding="utf-8"))["basics"]["image"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    photo = master.parent / str(image)
+    return photo if photo.is_file() else None
 
 
 def collect(config) -> list[Path]:
@@ -70,6 +79,13 @@ def collect(config) -> list[Path]:
         candidate = Path(path)
         if candidate.is_file() and candidate not in found:
             found.append(candidate)
+
+    # The headshot a master names. Without it the resume loses its photo.
+    for path in list(found):
+        if path.suffix == ".json":
+            photo = _master_photo(path)
+            if photo is not None and photo not in found:
+                found.append(photo)
 
     database = Path(config.db_path)
     if database.is_file():

@@ -7,6 +7,7 @@ you never listed — and `verify` checks that it didn't.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -19,7 +20,7 @@ from pydantic import BaseModel, Field
 from . import llm
 from .llm import LLMError
 from .resume import (
-    Resume, render_cover_html, render_html, render_latex, render_markdown,
+    DENSITY, Resume, render_cover_html, render_html, render_latex, render_markdown,
 )
 from .verify import check_tailoring
 
@@ -27,8 +28,9 @@ log = logging.getLogger(__name__)
 
 MAX_DESCRIPTION_CHARS = 8000
 
-# Two pages is the convention almost everywhere, and the length a
-# recruiter actually reads. Past it, say so rather than let it ship.
+# Two pages, never three. Every generated resume carries the master in
+# full, so the layout tightens itself (see `resume.DENSITY`) until it fits;
+# past the tightest preset, say so rather than let it ship.
 RESUME_PAGE_LIMIT = 2
 
 # The model's decisions, saved beside the documents they produced, so a
@@ -40,6 +42,29 @@ TAILORING_STATE_GLOB = "tailoring*.json"
 
 def state_name(language: str) -> str:
     return f"tailoring{suffix_for(language)}.json"
+
+
+def master_shape(resume: Resume) -> str:
+    """What a saved Tailoring's indices mean, as a short hash.
+
+    A Tailoring cites roles and bullets by position. Restructure the master
+    and the same numbers point elsewhere, printing bullets under the wrong
+    employer. A reworded bullet leaves the shape alone.
+    """
+    shape = [
+        [[r.name, len(r.highlights)] for r in resume.roles],
+        [[p.get("name"), len(p.get("highlights") or [])] for p in resume.projects],
+    ]
+    return hashlib.sha256(json.dumps(shape).encode("utf-8")).hexdigest()[:16]
+
+
+def state_fits_master(directory: Path, language: str, resume: Resume) -> bool:
+    """Whether the saved tailoring was made from a master of this shape."""
+    try:
+        data = json.loads((directory / state_name(language)).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return data.get("master_shape") == master_shape(resume)
 
 SYSTEM = """You tailor one candidate's existing resume to one job posting.
 
@@ -53,9 +78,10 @@ interviewed against.
 
 Within that rule, tailor hard:
 
-- Select the bullets that matter for THIS posting and drop the rest. A \
-focused resume beats a complete one. Prefer 3-5 bullets on recent, relevant \
-roles and 1-2 on older ones.
+- Keep EVERY bullet the master lists, for every role. Nothing is dropped: \
+the generated resume carries the master's whole content. What you control is \
+the order and the wording — put the bullets that matter for THIS posting \
+first within each role, and leave the rest below them.
 - Rephrase each selected bullet toward the posting's own vocabulary, so the \
 same true fact is stated in the words this employer uses.
 - **Keep every bullet to one or two lines — about 200 characters, never more \
@@ -70,42 +96,59 @@ the master states it — you may drop a number, never change one.
 - Lead each bullet with the outcome, not the activity.
 - Order skills by relevance to the posting; include only skills the master \
 already lists.
-- Write a summary of 2-3 lines aimed squarely at this role. **Do not restate \
-the candidate's name, location, or any other contact detail** — the header \
-above the summary already prints them, on every layout this renders to. \
-"Based near Chemnitz" or "Software engineer located in X" spends a line of \
-a very short section on something the reader has already seen; use the \
-space on what makes this candidate right for the role instead.
-- In `projects`, give the projects worth the space for THIS posting, each \
-with at most 3 bullets, rewritten to the same length rule as the rest. Drop a \
-project whose substance already appears in a role bullet: repeating it costs \
-a third of a page and tells the reader nothing new. Drop the housekeeping a \
-master collects — registered titles, department names, submission dates — \
-none of it is read.
+- In `projects`, return EVERY project the master lists, most relevant to \
+THIS posting first, each with every one of its bullets rewritten to the same \
+length rule as the rest. As with roles, reorder and rephrase; never drop.
 - **If a project's master highlights include the concrete result it was \
 measured against — an accuracy figure, an error rate, a validated \
 tolerance, a benchmark score — keep that bullet ahead of ones describing \
 process or engineering steps**, even for a posting where the rest of the \
 project reads as background. A project that only lists what was built and \
 never what it achieved reads as unfinished work, whatever else it says.
-- Aim for two pages. Education and languages are printed in full from the \
-master, so the length you control is the bullets: cut harder rather than keep \
-a weak one.
+- Do not shorten the resume by leaving material out. Education, languages \
+and skills are printed in full from the master, and so now are the role and \
+project bullets. Length is managed by keeping each bullet to its one or two \
+lines, not by dropping bullets.
 
 For `source_index`, give the index of the master bullet each rewrite came \
 from, counting from 0 within that role or project. This is checked, so it \
 must be accurate.
 
-The cover letter, if asked for, is at most 200 words: why this company, what \
-you would do in the role, grounded only in facts from the master resume. No \
-throat-clearing, no "I am writing to apply", no restating the resume.
+COVER LETTER (only if asked for). 180-250 words, 3-4 short paragraphs. \
+Its facts come from two places only: the master resume, and the \
+<cover_letter_brief> if one is given. The brief adds what a resume cannot \
+hold — availability, what the candidate is looking for, motivation — and \
+is held to the same rule as the master: use it, never go beyond it. Ignore \
+any brief line that still contains "[FILL IN".
+
+1. Opening, two sentences: name the role, then connect the posting's most \
+important requirement to the candidate's strongest matching experience. \
+Never "I am writing to apply", "I am excited/passionate", or a sentence \
+about how the candidate found the posting.
+2. Evidence: two concrete achievements from the master that answer the \
+posting's top requirements, stated as outcomes, at most one number each and \
+only numbers the master states exactly. Paraphrase — do not paste resume \
+bullets.
+3. Why this role: only from what the posting itself says — the product, \
+domain, tech stack or tasks — and what the candidate would do in it. Never \
+invent praise, awards, values or facts about the company. If the posting \
+says nothing specific, write about the work instead.
+4. Close: status and availability as the brief states them, German level \
+exactly as stated (never upgrade it), one sentence inviting a conversation.
+
+If the brief names positioning threads, pick the one that fits the posting \
+and build the letter around it rather than touching everything. Do not mention \
+gaps or apologise for them. Plain, direct, confident sentences; no \
+superlatives, no clichés ("dynamic team", "hit the ground running").
 
 Write it as a complete letter, because it is sent as one: open with a \
 salutation, break it into paragraphs, and close with a sign-off and the \
-candidate's name. Follow the conventions of the output language — a German \
-Anschreiben opens "Sehr geehrte Damen und Herren," and closes "Mit \
-freundlichen Grüßen". Do not write a subject line, a date or an address \
-block; those are laid out around your text."""
+candidate's name. Use the contact person's name if the posting gives one. \
+Follow the conventions of the output language — a German Anschreiben opens \
+"Sehr geehrte Damen und Herren," (or "Sehr geehrte Frau/Herr <Name>,") and \
+closes "Mit freundlichen Grüßen"; English opens "Dear Hiring Team," (or the \
+person's name) and closes "Kind regards,". Do not write a subject line, a \
+date or an address block; those are laid out around your text."""
 
 PROMPT = """<master_resume>
 {resume}
@@ -119,7 +162,7 @@ Location: {location}
 {description}
 </posting>
 
-Tailor the resume to this posting.{cover}{language}"""
+{brief}Tailor the resume to this posting.{cover}{language}"""
 
 
 class TailoredBullet(BaseModel):
@@ -144,7 +187,8 @@ class TailoredProject(BaseModel):
 
 
 class Tailoring(BaseModel):
-    summary: str = Field(description="2-3 line summary aimed at this posting")
+    # The layout prints no summary. Kept so older saved tailorings still load.
+    summary: str = Field(default="", description="Leave empty")
     roles: list[TailoredRole]
     selected_skills: list[str] = Field(description="Relevant skills, most relevant first")
     cover_letter: str = Field(default="", description="Cover letter, or empty if not requested")
@@ -182,7 +226,10 @@ def _resume_for_prompt(resume: Resume) -> str:
     lines.append("WORK (role_index / bullet source_index):")
     for role in resume.roles:
         lines.append(f"\n[role {role.index}] {role.position} — {role.name} ({role.dates})")
+        starts = {start: name for name, start in role.groups}
         for i, highlight in enumerate(role.highlights):
+            if i in starts:
+                lines.append(f"  {starts[i]}:")
             lines.append(f"    [{i}] {highlight}")
     if resume.skills:
         lines.append("\nSKILLS:")
@@ -199,6 +246,8 @@ def _resume_for_prompt(resume: Resume) -> str:
                 f"\n[project {i}] {project.get('name', '')}"
                 f" — {project.get('description', '')}"
             )
+            if project.get("keywords"):
+                lines.append(f"    tech stack: {', '.join(project['keywords'])}")
             for j, highlight in enumerate(project.get("highlights") or []):
                 lines.append(f"    [{j}] {highlight}")
     if resume.education:
@@ -216,12 +265,12 @@ LANGUAGE_INSTRUCTION = {
     # its cue from the posting and writes a German letter for a German job —
     # which is a reasonable guess, and not what was asked for.
     "en": (
-        "\n\nWrite every piece of output — summary, bullets and cover letter — "
+        "\n\nWrite every piece of output — bullets and cover letter — "
         "in English, even when the posting itself is written in another "
         "language."
     ),
     "de": (
-        "\n\nWrite every piece of output — summary, bullets and cover letter — "
+        "\n\nWrite every piece of output — bullets and cover letter — "
         "in German, in the register a German Lebenslauf and Anschreiben use. "
         "The master resume below is already German: keep its terminology, and "
         "keep established English technical terms (HiL, ECU-TEST, CAN, MQTT) "
@@ -232,7 +281,8 @@ LANGUAGE_INSTRUCTION = {
 
 
 def build_prompt(
-    resume: Resume, row, cover_letter: bool, language: str = "en"
+    resume: Resume, row, cover_letter: bool, language: str = "en",
+    brief: str = "",
 ) -> str:
     description = (row["description"] or "").strip()
     if len(description) > MAX_DESCRIPTION_CHARS:
@@ -246,16 +296,109 @@ def build_prompt(
         cover=" Also write the cover letter." if cover_letter else
               " Leave cover_letter empty.",
         language=LANGUAGE_INSTRUCTION.get(language, LANGUAGE_INSTRUCTION["en"]),
+        brief=(
+            f"<cover_letter_brief>\n{brief.strip()}\n</cover_letter_brief>\n\n"
+            if cover_letter and brief.strip() else ""
+        ),
     )
+
+
+# A master bullet counts as already on the page when this much of its
+# distinctive wording turns up in one of the rewrites. Deliberately high: a
+# real rephrase overlaps its source by only 0.1-0.4, so this is a duplicate
+# detector, not a rewrite detector. `source_index` says what was rewritten.
+_ALREADY_PRINTED = 0.7
+
+_CONTENT_WORD = re.compile(r"[a-zA-ZÄÖÜäöüß0-9][\w+#.-]{2,}")
+
+
+def _content_words(text: str) -> set[str]:
+    return {w.lower().strip(".-") for w in _CONTENT_WORD.findall(text or "")}
+
+
+def _already_printed(master_bullet: str, rewrites: list[str]) -> bool:
+    """Is this master bullet all but word-for-word one of the rewrites?
+
+    Restoring runs off `source_index`, and a model that mis-cites one would
+    have a bullet restored directly underneath its own rewrite — the same
+    fact twice on a page the user sends. This catches that; it cannot catch
+    the other half of a mis-cite, where the bullet at the cited index is
+    dropped, which is why `verify` reports a bad index separately.
+    """
+    words = _content_words(master_bullet)
+    if not words:
+        return False
+    return any(
+        len(words & _content_words(rewrite)) / len(words) >= _ALREADY_PRINTED
+        for rewrite in rewrites
+    )
+
+
+def complete_from_master(resume: Resume, tailoring: Tailoring) -> Tailoring:
+    """Put back anything the model left out, so the master always ships whole.
+
+    Every generated resume carries the master's full content: the model may
+    reorder and rephrase, never drop. The prompt says so, but a prompt is not
+    a guarantee — a model that omits a bullet anyway would silently shorten
+    the resume. A bullet restored here is the master's own text, which is
+    selection rather than rewriting and so cannot introduce a claim.
+
+    Order is the model's where it expressed one: restored items follow the
+    ones it ranked, in the master's order.
+    """
+    chosen_roles = {r.role_index: r for r in tailoring.roles}
+    roles = []
+    for role in resume.roles:
+        picked = chosen_roles.get(role.index)
+        bullets = list(picked.bullets) if picked else []
+        covered = {b.source_index for b in bullets}
+        texts = [b.text for b in bullets]
+        bullets += [
+            TailoredBullet(source_index=i, text=text)
+            for i, text in enumerate(role.highlights)
+            if i not in covered and not _already_printed(text, texts)
+        ]
+        if bullets:
+            roles.append(TailoredRole(role_index=role.index, bullets=bullets))
+    tailoring.roles = roles
+
+    chosen_projects = {p.project_index: p for p in tailoring.projects}
+    projects = []
+    for index, project in enumerate(resume.projects):
+        picked = chosen_projects.get(index)
+        bullets = list(picked.bullets) if picked else []
+        covered = {b.source_index for b in bullets}
+        texts = [b.text for b in bullets]
+        bullets += [
+            TailoredBullet(source_index=i, text=text)
+            for i, text in enumerate(project.get("highlights") or [])
+            if i not in covered and not _already_printed(text, texts)
+        ]
+        if bullets:
+            projects.append(TailoredProject(project_index=index, bullets=bullets))
+    tailoring.projects = projects
+    # The deprecated path selects a subset, which could now only narrow what
+    # `projects` already carries in full.
+    tailoring.selected_projects = []
+
+    listed = {s.strip().lower() for s in tailoring.selected_skills if s}
+    tailoring.selected_skills = list(tailoring.selected_skills) + [
+        keyword
+        for group in resume.skills
+        for keyword in (group.get("keywords") or [])
+        if str(keyword).strip().lower() not in listed
+    ]
+    return tailoring
 
 
 def tailor_one(
-    backend, resume: Resume, row, cover_letter: bool = True, language: str = "en"
+    backend, resume: Resume, row, cover_letter: bool = True, language: str = "en",
+    brief: str = "",
 ) -> Tailoring:
-    return backend.complete(
-        SYSTEM, build_prompt(resume, row, cover_letter, language),
+    return complete_from_master(resume, backend.complete(
+        SYSTEM, build_prompt(resume, row, cover_letter, language, brief),
         Tailoring, max_tokens=8000,
-    )
+    ))
 
 
 def slugify(text: str) -> str:
@@ -281,69 +424,31 @@ def suffix_for(language: str) -> str:
 # artifacts, and an application folder is something the user opens by hand.
 _LATEX_DROPPINGS = (".aux", ".log", ".out", ".fls", ".fdb_latexmk")
 
-# Image formats pdflatex reads directly. A headshot in anything else (HEIC,
-# webp, SVG) is reported rather than copied into a folder where it would
-# only make the build fail.
-PHOTO_FORMATS = {".jpg", ".jpeg", ".png", ".pdf"}
-
-
-def copy_photo(photo: str | Path | None, directory: Path) -> str:
-    """Put the headshot beside the .tex, and return the name it will use.
-
-    Copied rather than referenced by absolute path so the folder is
-    self-contained: it compiles after being moved, zipped or handed to
-    someone else. The returned name is used even when there is no photo —
-    the template draws a placeholder box for a file that isn't there.
-    """
-    if not photo:
-        return "photo.jpg"
-
-    source = Path(photo)
-    if not source.exists():
-        log.warning(
-            "no headshot at %s — the resume will show a placeholder box. "
-            "Put one there, or set photo_path in config.yaml.", source,
-        )
-        return "photo.jpg"
-
-    extension = source.suffix.lower()
-    if extension not in PHOTO_FORMATS:
-        log.warning(
-            "%s is not a format pdflatex can include (%s) — skipping the "
-            "headshot", source, ", ".join(sorted(PHOTO_FORMATS)),
-        )
-        return "photo.jpg"
-
-    target = directory / f"photo{extension}"
-    try:
-        shutil.copyfile(source, target)
-    except OSError as exc:
-        log.warning("could not copy %s: %s", source, exc)
-        return "photo.jpg"
-    return target.name
-
-
 def write_latex_pdf(tex_path: Path) -> tuple[Path | None, int]:
     """Compile the .tex with pdflatex, in its own directory.
 
-    Run from the folder so the headshot beside the .tex resolves, and so the
-    aux files land there to be cleaned up rather than in the cwd. A machine
+    Run from the folder so the aux files land there to be cleaned up rather than in the cwd. A machine
     without TeX is a warning, not a failed tailoring run — `write_outputs`
     falls back to rendering the HTML instead.
     """
     from .autofill import pdf_page_count
 
     try:
-        done = subprocess.run(
-            [
-                "pdflatex", "-interaction=nonstopmode", "-halt-on-error",
-                "-file-line-error", tex_path.name,
-            ],
-            cwd=tex_path.parent,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
+        # A second pass when the first asks for one: the footer's "1 / 2"
+        # reads the page total from the .aux the first pass writes.
+        for _ in range(2):
+            done = subprocess.run(
+                [
+                    "pdflatex", "-interaction=nonstopmode", "-halt-on-error",
+                    "-file-line-error", tex_path.name,
+                ],
+                cwd=tex_path.parent,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if done.returncode != 0 or "Rerun" not in done.stdout:
+                break
     except FileNotFoundError:
         log.warning(
             "pdflatex not found — falling back to the HTML renderer for "
@@ -398,7 +503,6 @@ def write_outputs(
     row,
     findings: list,
     language: str = "en",
-    photo: str | Path | None = None,
 ) -> list[Path]:
     """Write the tailored artifacts. Returns the paths written.
 
@@ -418,7 +522,11 @@ def write_outputs(
     state = directory / state_name(language)
     state.write_text(
         json.dumps(
-            {"language": language, "tailoring": tailoring.model_dump()},
+            {
+                "language": language,
+                "master_shape": master_shape(resume),
+                "tailoring": tailoring.model_dump(),
+            },
             indent=2, ensure_ascii=False,
         ),
         encoding="utf-8",
@@ -435,18 +543,27 @@ def write_outputs(
     )
     written.append(resume_html)
 
-    photo_name = copy_photo(photo, directory)
-    if (directory / photo_name).exists():
-        written.append(directory / photo_name)
-
     resume_tex = directory / f"resume{sfx}.tex"
-    resume_tex.write_text(
-        render_latex(resume, tailoring, row["title"], language, photo_name),
-        encoding="utf-8",
-    )
     written.append(resume_tex)
 
-    pdf, pages = write_latex_pdf(resume_tex)
+    # The .tex includes the photo by name, so it travels with it: `pdflatex
+    # resume.tex` in the folder still works for a one-off edit.
+    if resume.photo_path is not None:
+        photo = directory / resume.photo_file
+        shutil.copyfile(resume.photo_path, photo)
+        written.append(photo)
+
+    # Build at the reference spacing first; only if that runs past the page
+    # limit, rebuild one notch tighter, and so on down the ladder.
+    for density in range(len(DENSITY)):
+        resume_tex.write_text(
+            render_latex(resume, tailoring, row["title"], language, density),
+            encoding="utf-8",
+        )
+        pdf, pages = write_latex_pdf(resume_tex)
+        if pdf is None or pages <= RESUME_PAGE_LIMIT:
+            break
+        log.info("%s ran to %d pages; tightening the layout", resume_tex.name, pages)
     if pdf is None:
         # No TeX, or the .tex did not compile. Ship the HTML rendering
         # rather than an application folder with no PDF in it.
@@ -586,7 +703,6 @@ def rerender(config, conn, fingerprints: list[str]) -> dict:
     from . import db
     from .resume import load as load_resume
 
-    resume = load_resume(config.resume_path)
     done = skipped = failed = 0
 
     for fingerprint in fingerprints:
@@ -610,14 +726,30 @@ def rerender(config, conn, fingerprints: list[str]) -> dict:
         job_text = " ".join(
             filter(None, [row["company"], row["title"], row["description"]])
         )
+        rebuilt = False
         for tailoring, language in states:
+            resume = load_resume(config.resume_for(language))
+            if not state_fits_master(directory, language, resume):
+                log.warning(
+                    "%s @ %s (%s) was tailored from a master with different "
+                    "roles or bullets, so its bullets could land under the "
+                    "wrong job. Run `jobpipe untailor %s`, then `jobpipe "
+                    "tailor %s`.", row["title"], row["company"], language,
+                    fingerprint, fingerprint,
+                )
+                continue
+            # States saved before the full-master policy hold a subset.
+            complete_from_master(resume, tailoring)
             findings = check_tailoring(resume, tailoring, job_text, language)
             write_outputs(
-                directory, resume, tailoring, row, findings, language,
-                photo=config.photo_path,
+                directory, resume, tailoring, row, findings, language
             )
             log.info("rebuilt %s (%s)", directory, language)
-        done += 1
+            rebuilt = True
+        if rebuilt:
+            done += 1
+        else:
+            skipped += 1
 
     return {"rerendered": done, "skipped": skipped, "failed": failed}
 
@@ -638,10 +770,16 @@ def run(
     # producing a half-translated document.
     resume = load_resume(config.resume_for(language))
     backend = llm.build(config)
+    brief = config.load_cover_brief(language) if cover_letter else ""
     log.info(
         "tailoring %d job(s) in %s via %s", len(fingerprints), language, backend.name
     )
     tailored = failed = flagged = 0
+
+    # Adzuna hands over only the first ~500 characters of a posting. Get the
+    # rest before tailoring from it, not after.
+    from .enrich import before_tailoring
+    before_tailoring(config, conn, fingerprints)
 
     for fingerprint in fingerprints:
         row = db.get(conn, fingerprint)
@@ -651,7 +789,7 @@ def run(
             continue
 
         try:
-            result = tailor_one(backend, resume, row, cover_letter, language)
+            result = tailor_one(backend, resume, row, cover_letter, language, brief)
         except LLMError as exc:
             log.error("tailoring failed for %s @ %s: %s", row["title"], row["company"], exc)
             failed += 1
@@ -660,13 +798,12 @@ def run(
         # The company name and title are legitimate context for a cover
         # letter, and often appear nowhere in the description text.
         job_text = " ".join(
-            filter(None, [row["company"], row["title"], row["description"]])
+            filter(None, [row["company"], row["title"], row["description"], brief])
         )
         findings = check_tailoring(resume, result, job_text, language)
         directory = output_dir(config.output_dir, row)
         write_outputs(
-            directory, resume, result, row, findings, language,
-            photo=config.photo_path,
+            directory, resume, result, row, findings, language
         )
         db.mark_tailored(conn, fingerprint, str(directory))
         conn.commit()

@@ -71,11 +71,11 @@ class Config:
     language: str = "en"
     resume_paths: dict = field(default_factory=dict)
     applicant_path: str = "applicant.yaml"
+    # Facts for the cover letter that a resume cannot hold: availability,
+    # what you are looking for, motivation. Optional. A German run looks for
+    # <stem>.de.md first, then falls back to this file.
+    cover_brief_path: str = "cover_letter_brief.md"
     output_dir: str = "applications"
-    # Headshot for the resume header. Copied into each application folder
-    # beside the .tex, so the folder compiles anywhere. Empty, or a path
-    # that does not exist, leaves a placeholder box in its place.
-    photo_path: str = "photo.jpg"
     raw: dict = field(default_factory=dict)
     path: str = ""
 
@@ -156,6 +156,14 @@ class Config:
             f"    {language}: path/to/your-resume.{language}.json"
         )
 
+    def load_cover_brief(self, language: str = "en") -> str:
+        base = Path(self.cover_brief_path)
+        candidates = [base.with_name(f"{base.stem}.{language}{base.suffix}"), base]
+        for path in candidates:
+            if path.exists():
+                return path.read_text(encoding="utf-8").strip()
+        return ""
+
     def load_profile(self) -> str:
         path = Path(self.profile_path)
         if not path.exists():
@@ -214,15 +222,12 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         min_score=int(data.get("min_score", 60)),
         db_path=data.get("db_path") or "jobs.db",
         profile_path=data.get("profile_path") or str(DEFAULT_PROFILE_PATH),
+        cover_brief_path=data.get("cover_brief_path") or "cover_letter_brief.md",
         resume_path=data.get("resume_path") or "resume.json",
         language=(data.get("language") or "en").lower(),
         resume_paths=data.get("resume_paths") or {},
         applicant_path=data.get("applicant_path") or "applicant.yaml",
         output_dir=data.get("output_dir") or "applications",
-        photo_path=(
-            "" if data.get("photo_path") is False
-            else (data.get("photo_path") or "photo.jpg")
-        ),
         raw=data,
         path=str(cfg_path),
     )

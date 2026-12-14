@@ -493,3 +493,35 @@ def test_probe_reports_a_source_failure_without_a_traceback(client, monkeypatch)
     resp = client.post("/api/probe", json={"query": "x"})
     assert resp.status_code == 502
     assert "429" in resp.get_json()["error"]
+
+
+# -- adding a job by hand ------------------------------------------------
+
+
+def test_a_pasted_job_lands_in_ready_to_apply(client):
+    resp = client.post("/api/add", json={
+        "title": "Radar Engineer", "company": "Acme",
+        "description": "Build radars.", "url": "https://acme.example/jobs/1",
+    })
+    data = resp.get_json()
+    assert resp.status_code == 200
+    assert data["outcome"] == "inserted"
+    assert [j["fingerprint"] for j in data["approved"]] == [data["fingerprint"]]
+
+
+def test_a_pasted_job_needs_a_title_and_a_description(client):
+    assert client.post("/api/add", json={"title": "X"}).status_code == 400
+    assert client.post("/api/add", json={"description": "X"}).status_code == 400
+
+
+def test_a_pasted_link_must_be_http(client):
+    resp = client.post("/api/add", json={
+        "title": "X", "description": "Y", "url": "javascript:alert(1)",
+    })
+    assert resp.status_code == 400
+
+
+def test_adding_is_refused_cross_origin(client):
+    resp = client.post("/api/add", json={"title": "X", "description": "Y"},
+                       headers={"Origin": "https://evil.example"})
+    assert resp.status_code == 403

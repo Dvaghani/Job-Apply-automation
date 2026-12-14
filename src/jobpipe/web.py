@@ -30,7 +30,13 @@ from .models import (
     STATUS_NEW,
     STATUS_REJECTED,
     STATUS_SCORED,
+    manual_job,
 )
+
+# Generous for any real posting; a limit so a stray paste of a whole web
+# page (or something worse) doesn't land in the database and the prompt.
+MAX_PASTED_DESCRIPTION = 60_000
+MAX_PASTED_FIELD = 300
 
 
 def open_folder(folder) -> None:
@@ -262,6 +268,36 @@ def create_app(
         db.set_status(conn(), fingerprint, status)
         conn().commit()
         return jsonify(ok=True, **state_payload())
+
+    @app.post("/api/add")
+    def api_add():
+        """Add a job from a pasted title and description, approved.
+
+        For the posting no source found — a company site, a referral, a
+        LinkedIn listing — and for replacing a cut-off description: the
+        same title and company as a fetched job updates that job instead.
+        """
+        body = request.get_json(silent=True) or {}
+        fields = {
+            key: str(body.get(key) or "").strip()
+            for key in ("title", "company", "url", "location", "description")
+        }
+        if not fields["title"] or not fields["description"]:
+            return jsonify(error="a job needs both a title and a description"), 400
+        if len(fields["description"]) > MAX_PASTED_DESCRIPTION:
+            return jsonify(error="that description is too long to be one posting"), 400
+        for key in ("title", "company", "location"):
+            if len(fields[key]) > MAX_PASTED_FIELD:
+                return jsonify(error=f"the {key} is too long"), 400
+        if fields["url"] and not fields["url"].lower().startswith(("http://", "https://")):
+            return jsonify(error="the link must start with http:// or https://"), 400
+
+        job = manual_job(**fields)
+        outcome = db.add_manual(conn(), job)
+        conn().commit()
+        return jsonify(
+            ok=True, fingerprint=job.fingerprint(), outcome=outcome, **state_payload()
+        )
 
     @app.post("/api/settings")
     def api_settings():

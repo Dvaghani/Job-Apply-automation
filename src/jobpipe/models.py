@@ -102,5 +102,23 @@ class Job:
         return "remote" in (self.location or "").lower()
 
 
+def manual_job(
+    title: str, description: str, company: str = "", url: str = "", location: str = ""
+) -> Job:
+    """A Job built from text you pasted in, rather than fetched from a board."""
+    job = Job(
+        source="manual",
+        source_id="",
+        company=(company or "").strip() or "unknown",
+        title=(title or "").strip(),
+        url=(url or "").strip(),
+        location=(location or "").strip(),
+        description=(description or "").strip(),
+    )
+    # Nothing upstream identifies it, so the role itself does.
+    job.source_id = job.fingerprint()
+    return job
+
+
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")

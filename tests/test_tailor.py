@@ -326,37 +326,44 @@ def test_the_tex_source_ships_next_to_the_pdf(tmp_path, master):
     assert "Ada Lovelace" in tex
 
 
-def test_the_headshot_is_copied_in_beside_the_tex(tmp_path, master):
-    """Copied, not linked: the folder has to compile after being moved."""
-    photo = tmp_path / "me.png"
-    photo.write_bytes(b"\x89PNG stub")
-    tailor.write_outputs(tmp_path / "app", master, T(), row(), [], photo=photo)
-    assert (tmp_path / "app" / "photo.png").read_bytes() == b"\x89PNG stub"
-    assert r"\IfFileExists{photo.png}" in (tmp_path / "app" / "resume.tex").read_text()
+def test_no_photo_goes_into_the_folder(tmp_path, master):
+    tailor.write_outputs(tmp_path / "app", master, T(), row(), [])
+    assert not list((tmp_path / "app").glob("photo.*"))
 
 
-def test_a_missing_headshot_is_a_warning_not_a_failure(tmp_path, master, caplog):
-    written = tailor.write_outputs(
-        tmp_path / "app", master, T(), row(), [], photo=tmp_path / "nope.jpg"
-    )
-    assert (tmp_path / "app" / "resume.tex").is_file()
-    assert {p.name for p in written} & {"resume.pdf"}
-    assert "placeholder" in caplog.text
+def test_the_photo_travels_with_the_tex(tmp_path):
+    """So `pdflatex resume.tex` still works in the folder for a one-off edit."""
+    import json as _json
+
+    (tmp_path / "me.jpg").write_bytes(b"jpeg")
+    data = {
+        "basics": {"name": "Ada", "image": "me.jpg"},
+        "work": [{"name": "Acme", "position": "Eng", "highlights": ["Did it."]}],
+    }
+    path = tmp_path / "r.json"
+    path.write_text(_json.dumps(data), encoding="utf-8")
+    from jobpipe import resume as resume_mod
+
+    tailor.write_outputs(tmp_path / "app", resume_mod.load(path), T(), row(), [])
+    assert (tmp_path / "app" / "photo.jpg").read_bytes() == b"jpeg"
 
 
-def test_a_headshot_pdflatex_cannot_read_is_not_copied(tmp_path, master, caplog):
-    photo = tmp_path / "me.heic"
-    photo.write_bytes(b"stub")
-    tailor.write_outputs(tmp_path / "app", master, T(), row(), [], photo=photo)
-    assert not (tmp_path / "app" / "me.heic").exists()
-    assert not (tmp_path / "app" / "photo.heic").exists()
-    assert "pdflatex can include" in caplog.text
+def test_the_prompt_names_a_roles_blocks_of_work(tmp_path):
+    import json as _json
 
+    data = {
+        "basics": {"name": "Ada"},
+        "work": [{
+            "name": "Acme", "position": "Eng", "highlights": ["A.", "B."],
+            "highlightGroups": [{"name": "Block A", "start": 0}, {"name": "Block B", "start": 1}],
+        }],
+    }
+    path = tmp_path / "r.json"
+    path.write_text(_json.dumps(data), encoding="utf-8")
+    from jobpipe import resume as resume_mod
 
-def test_no_headshot_configured_still_names_one(tmp_path, master):
-    """The template draws a placeholder box for a file that isn't there."""
-    assert tailor.copy_photo(None, tmp_path) == "photo.jpg"
-    assert tailor.copy_photo("", tmp_path) == "photo.jpg"
+    text = tailor._resume_for_prompt(resume_mod.load(path))
+    assert text.index("Block A:") < text.index("[0] A.") < text.index("Block B:")
 
 
 def test_the_pdf_comes_from_latex_when_it_compiles(tmp_path, master, monkeypatch):
@@ -386,3 +393,185 @@ def test_missing_pdflatex_is_a_warning_not_an_exception(tmp_path, monkeypatch, c
     tex.write_text(r"\documentclass{article}\begin{document}x\end{document}")
     assert REAL_WRITE_LATEX_PDF(tex) == (None, 0)
     assert "pdflatex not found" in caplog.text
+
+
+
+def test_cover_brief_goes_into_prompt_when_cover_letter_requested(master):
+    prompt = tailor.build_prompt(
+        master, row(), cover_letter=True, brief="Available from November 2026."
+    )
+    assert "<cover_letter_brief>" in prompt
+    assert "Available from November 2026." in prompt
+
+
+def test_cover_brief_left_out_without_cover_letter(master):
+    prompt = tailor.build_prompt(
+        master, row(), cover_letter=False, brief="Available from November 2026."
+    )
+    assert "cover_letter_brief" not in prompt
+
+
+def test_load_cover_brief_prefers_language_file(tmp_path):
+    from jobpipe.config import Config
+    (tmp_path / "cover_letter_brief.md").write_text("english", encoding="utf-8")
+    (tmp_path / "cover_letter_brief.de.md").write_text("deutsch", encoding="utf-8")
+    config = Config(cover_brief_path=str(tmp_path / "cover_letter_brief.md"))
+    assert config.load_cover_brief("de") == "deutsch"
+    assert config.load_cover_brief("en") == "english"
+    assert Config(cover_brief_path=str(tmp_path / "missing.md")).load_cover_brief() == ""
+
+
+# --- the master always ships whole ---------------------------------------
+
+def _tailoring(**kw):
+    base = dict(summary="s", roles=[], selected_skills=[], projects=[])
+    base.update(kw)
+    return tailor.Tailoring(**base)
+
+
+def _master_with_projects(tmp_path, highlights):
+    data = json.loads(json.dumps(MASTER))
+    data["projects"] = [{"name": "Stereo Depth", "highlights": highlights}]
+    path = tmp_path / "with-projects.json"
+    path.write_text(json.dumps(data))
+    return load(path)
+
+
+def test_a_dropped_bullet_is_restored_from_the_master(master):
+    """The model kept one of two bullets; the other comes back verbatim."""
+    result = tailor.complete_from_master(master, _tailoring(
+        roles=[tailor.TailoredRole(role_index=0, bullets=[
+            tailor.TailoredBullet(source_index=1, text="Grew a team of 4.")
+        ])],
+    ))
+    texts = [b.text for b in result.roles[0].bullets]
+    assert texts == ["Grew a team of 4.", "Built a ledger in Python."]
+
+
+def test_a_dropped_role_is_restored_whole(tmp_path):
+    data = json.loads(json.dumps(MASTER))
+    data["work"].append({
+        "name": "Northwind", "position": "Engineer", "startDate": "2019-06",
+        "endDate": "2022-02", "highlights": ["Shipped an API."],
+    })
+    path = tmp_path / "two-roles.json"
+    path.write_text(json.dumps(data))
+    two = load(path)
+
+    result = tailor.complete_from_master(two, _tailoring(
+        roles=[tailor.TailoredRole(role_index=0, bullets=[
+            tailor.TailoredBullet(source_index=0, text="Built a ledger.")
+        ])],
+    ))
+    assert [r.role_index for r in result.roles] == [0, 1]
+    assert [b.text for b in result.roles[1].bullets] == ["Shipped an API."]
+
+
+def test_every_project_bullet_survives_the_tailoring(tmp_path):
+    withp = _master_with_projects(tmp_path, [f"H{i}." for i in range(5)])
+    result = tailor.complete_from_master(withp, _tailoring(
+        projects=[tailor.TailoredProject(project_index=0, bullets=[
+            tailor.TailoredBullet(source_index=2, text="Rewrote H2.")
+        ])],
+    ))
+    texts = [b.text for b in result.projects[0].bullets]
+    assert texts[0] == "Rewrote H2."
+    assert set(texts[1:]) == {"H0.", "H1.", "H3.", "H4."}
+
+
+def test_the_models_ordering_is_kept_ahead_of_what_it_left_out(master):
+    result = tailor.complete_from_master(master, _tailoring(
+        roles=[tailor.TailoredRole(role_index=0, bullets=[
+            tailor.TailoredBullet(source_index=1, text="Second, but first here.")
+        ])],
+    ))
+    assert result.roles[0].bullets[0].text == "Second, but first here."
+
+
+def test_unselected_skills_come_back(master):
+    result = tailor.complete_from_master(master, _tailoring(selected_skills=[]))
+    assert result.selected_skills == ["Python"]
+
+
+def test_a_skill_the_model_ranked_is_not_duplicated(master):
+    result = tailor.complete_from_master(master, _tailoring(selected_skills=["python"]))
+    assert result.selected_skills == ["python"]
+
+
+def test_the_deprecated_project_selection_cannot_narrow_the_master(tmp_path):
+    withp = _master_with_projects(tmp_path, ["Only one."])
+    result = tailor.complete_from_master(
+        withp, _tailoring(selected_projects=[7])
+    )
+    assert result.selected_projects == []
+    assert [b.text for b in result.projects[0].bullets] == ["Only one."]
+
+
+def test_the_prompt_tells_the_model_not_to_drop_anything():
+    assert "Keep EVERY bullet" in tailor.SYSTEM
+    assert "drop the rest" not in tailor.SYSTEM
+
+
+def test_a_miscited_rewrite_does_not_double_print_its_bullet(master):
+    """The model rewrote bullet 1 but cited 0, so 1 must not print twice.
+
+    The other half of a mis-cite — bullet 0 going missing because the index
+    claimed it was done — is what `verify` reports; it cannot be recovered
+    from the text alone.
+    """
+    result = tailor.complete_from_master(master, _tailoring(
+        roles=[tailor.TailoredRole(role_index=0, bullets=[
+            tailor.TailoredBullet(
+                source_index=0, text="Mentored 4 engineers on the ledger team."
+            )
+        ])],
+    ))
+    texts = [b.text for b in result.roles[0].bullets]
+    assert texts == ["Mentored 4 engineers on the ledger team."]
+
+
+def test_a_genuinely_different_bullet_is_still_restored(master):
+    result = tailor.complete_from_master(master, _tailoring(
+        roles=[tailor.TailoredRole(role_index=0, bullets=[
+            tailor.TailoredBullet(source_index=0, text="Built a ledger in Python.")
+        ])],
+    ))
+    assert [b.text for b in result.roles[0].bullets] == [
+        "Built a ledger in Python.", "Mentored 4 engineers.",
+    ]
+
+
+def test_a_resume_past_two_pages_is_rebuilt_tighter(tmp_path, master, monkeypatch):
+    """Two pages, never three: each overflow rebuilds one density notch tighter."""
+    from jobpipe import resume as resume_mod
+
+    seen = []
+
+    def fake_compile(tex):
+        body = next(
+            level for level, preset in enumerate(resume_mod.DENSITY)
+            if "{%s}{%s}" % (preset["BODY"], preset["LEADING"]) in tex.read_text()
+        )
+        seen.append(body)
+        pdf = tex.with_suffix(".pdf")
+        pdf.write_bytes(b"%PDF")
+        return pdf, 3 if body < 2 else 2
+
+    monkeypatch.setattr(tailor, "write_latex_pdf", fake_compile)
+    tailor.write_outputs(tmp_path / "app", master, T(), row(), [])
+    assert seen == [0, 1, 2]
+    assert tailor.RESUME_PAGE_LIMIT == 2
+
+
+def test_a_resume_that_fits_keeps_the_reference_spacing(tmp_path, master, monkeypatch):
+    calls = []
+
+    def fake_compile(tex):
+        calls.append(tex)
+        pdf = tex.with_suffix(".pdf")
+        pdf.write_bytes(b"%PDF")
+        return pdf, 2
+
+    monkeypatch.setattr(tailor, "write_latex_pdf", fake_compile)
+    tailor.write_outputs(tmp_path / "app", master, T(), row(), [])
+    assert len(calls) == 1

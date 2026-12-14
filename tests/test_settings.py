@@ -84,7 +84,7 @@ def test_paths_are_not_editable_from_the_page():
     """
     keys = set(settings.BY_KEY)
     for locked in ["db_path", "profile_path", "resume_path", "applicant_path",
-                   "output_dir", "photo_path"]:
+                   "output_dir"]:
         assert locked not in keys
 
 

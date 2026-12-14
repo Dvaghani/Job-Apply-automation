@@ -88,6 +88,17 @@
   .ext ol { margin: 10px 0 0; padding-left: 20px; font-size: 13px; color: var(--muted); }
   .ext ol li { margin-bottom: 3px; }
 
+  .add { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .add label { display: flex; flex-direction: column; gap: 3px; font-size: 12px;
+               color: var(--muted); font-weight: 600; }
+  .add label.full { grid-column: 1 / -1; }
+  .add input, .add textarea { font: inherit; font-size: 14px; font-weight: 400;
+               padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px;
+               background: var(--bg); color: var(--fg); }
+  .add textarea { min-height: 180px; resize: vertical; line-height: 1.45; }
+  .add .row { grid-column: 1 / -1; }
+  @media (max-width: 620px) { .add { grid-template-columns: 1fr; } }
+
   .note { color: var(--muted); font-size: 13px; margin: 10px 2px 0; }
   .err { color: #ef4444; font-size: 13px; margin: 10px 2px 0; min-height: 1em; }
 {% endblock %}
@@ -148,6 +159,19 @@
 
     <div class="run">
       <div class="head">
+        <button class="wide act" data-cmd="enrich">Full Adzuna text</button>
+        <span class="blurb">{{ commands['enrich'].blurb }}</span>
+      </div>
+      <div class="opts">
+        <label>at most
+          <input type="number" min="1" max="10000" id="enrich-limit" placeholder="all">
+          jobs</label>
+        <span>Tailor does this on its own for the jobs it tailors.</span>
+      </div>
+    </div>
+
+    <div class="run">
+      <div class="head">
         <button class="wide act" data-cmd="doctor">Doctor</button>
         <span class="blurb">{{ commands['doctor'].blurb }}</span>
       </div>
@@ -178,6 +202,32 @@
     </div>
     <pre id="out">Pick a command above.</pre>
   </div>
+
+  <h2>Add a job by hand</h2>
+  <form class="card add" id="add-form" autocomplete="off">
+    <label>Job title *
+      <input name="title" required maxlength="300" placeholder="Embedded Software Engineer"></label>
+    <label>Company
+      <input name="company" maxlength="300" placeholder="Acme GmbH"></label>
+    <label>Link to the posting
+      <input name="url" type="url" placeholder="https://…"></label>
+    <label>Location
+      <input name="location" maxlength="300" placeholder="Chemnitz"></label>
+    <label class="full">Job description *
+      <textarea name="description" required
+        placeholder="Paste the whole posting — responsibilities, requirements, everything."></textarea></label>
+    <div class="row">
+      <button type="submit" class="yes wide" id="add-btn">Add</button>
+      <label style="flex-direction:row;font-weight:400;align-items:center;gap:5px">
+        <input type="checkbox" id="add-tailor" checked> tailor it right away</label>
+      <span class="blurb" id="add-msg"></span>
+    </div>
+  </form>
+  <p class="note">
+    For a posting no source found. It goes straight to <b>approved</b>. Same title and
+    company as a job already here (say, an Adzuna one cut off at 500 characters) replaces
+    that job's description instead of adding a second copy.
+  </p>
 
   <h2>Ready to apply</h2>
   <div class="pack" id="approved"></div>
@@ -424,6 +474,7 @@
       o.language = document.getElementById("tailor-language").value;
     }
     if (cmd === "doctor") { o.probe = document.getElementById("doctor-probe").checked; }
+    if (cmd === "enrich") { o.limit = document.getElementById("enrich-limit").value; }
     return o;
   }
 
@@ -478,6 +529,36 @@
     ev.preventDefault();
     post("/api/reveal/" + btn.dataset.job, {})
       .catch(function (e) { errBox.textContent = e.message; });
+  });
+
+  // Paste a job in. Tailoring right after is the usual reason to add one,
+  // so it is offered in the same click, with the options set above.
+  var addForm = document.getElementById("add-form");
+  var addMsg = document.getElementById("add-msg");
+  addForm.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var data = {};
+    new FormData(addForm).forEach(function (v, k) { data[k] = v; });
+    var btn = document.getElementById("add-btn");
+    btn.disabled = true;
+    errBox.textContent = "";
+    addMsg.textContent = "";
+    post("/api/add", data)
+      .then(function (d) {
+        state.stats = d.stats;
+        state.approved = d.approved;
+        renderTiles();
+        renderApproved();
+        addForm.reset();
+        addMsg.textContent = (d.outcome === "inserted" ? "Added" : "Updated the existing job") +
+          " — it is under Ready to apply.";
+        if (document.getElementById("add-tailor").checked) {
+          return post("/api/run", { command: "tailor", options: optionsFor("tailor", d.fingerprint) })
+            .then(function (r) { attach(r.task, true); });
+        }
+      })
+      .catch(function (e) { errBox.textContent = e.message; addMsg.textContent = e.message; })
+      .then(function () { btn.disabled = false; });
   });
 
   btnFill.addEventListener("click", function () { instruct("fill"); });
