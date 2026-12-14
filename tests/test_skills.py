@@ -1,4 +1,4 @@
-"""Skills offered before tailoring: what is suggested, kept and printed."""
+"""Skills offered for a tailored resume: what is suggested, kept and printed."""
 
 from __future__ import annotations
 
@@ -9,10 +9,9 @@ import pytest
 
 from jobpipe import db, skills, tailor, web
 from jobpipe.config import Config
-from jobpipe.llm import LLMError
 from jobpipe.models import STATUS_APPROVED, Job
 from jobpipe.resume import load
-from jobpipe.skills import SkillAdvice, SkillsError
+from jobpipe.skills import SkillsError
 from jobpipe.tailor import TailoredBullet, TailoredRole, Tailoring
 
 MASTER = {
@@ -23,20 +22,6 @@ MASTER = {
 }
 POSTING = ("Wir suchen Erfahrung in Bildverarbeitung, Docker und CI/CD. "
            "Programmierung in C und C++. Nice to have: ROS 2, Größenmessung.")
-
-
-class FakeBackend:
-    name = "fake"
-
-    def __init__(self, *missing, fail=None):
-        self.missing, self.fail, self.prompts = missing, fail, []
-
-    def complete(self, system, prompt, model_cls, max_tokens=0):
-        self.prompts.append(prompt)
-        if self.fail:
-            raise self.fail
-        return model_cls.model_validate({"missing": [
-            m if isinstance(m, dict) else {"name": m} for m in self.missing]})
 
 
 @pytest.fixture
@@ -56,36 +41,6 @@ def setup(tmp_path):
     return config, conn, job.fingerprint()
 
 
-def names(found):
-    return [s.name for s in found]
-
-
-# -- suggesting ---------------------------------------------------------------
-
-
-def test_only_skills_the_posting_names_and_the_resume_lacks_are_offered(setup):
-    config, conn, fp = setup
-    backend = FakeBackend(
-        "Docker", "docker ", "Kubernetes",   # a repeat, and one the posting never names
-        "C++",                                # in the resume already
-        "C",                                  # not the same as C++
-        {"name": "ROS 2", "importance": "nice"},
-        {"name": "Bildverarbeitung", "importance": "REQUIRED", "closest": "image processing"},
-        {"name": "Größenmessung", "closest": None}, "", "x" * 200,
-    )
-    found = skills.suggest(backend, load(config.resume_path), db.get(conn, fp))
-    assert names(found) == ["Bildverarbeitung", "Docker", "C", "ROS 2", "Größenmessung"]
-    assert found[0].closest == "image processing"
-    assert {s.importance for s in found[1:]} == {"preferred"}
-
-
-def test_contact_details_are_not_sent(setup):
-    config, conn, fp = setup
-    backend = FakeBackend()
-    skills.suggest(backend, load(config.resume_path), db.get(conn, fp))
-    assert "ada@example.com" not in backend.prompts[0] and "OpenCV" in backend.prompts[0]
-
-
 @pytest.mark.parametrize("text, skill, expected", [
     ("C++ and Go", "C", False), ("C/C++", "C", True), ("CI-CD", "ci cd", True),
     ("uses React.", "React", True), ("Golang", "Go", False), ("C#", "C", False),
@@ -93,24 +48,6 @@ def test_contact_details_are_not_sent(setup):
 ])
 def test_a_skill_is_matched_as_a_whole_word(text, skill, expected):
     assert skills.mentions(text, skill) is expected
-
-
-def test_suggestions_are_reused_until_the_posting_changes(setup):
-    config, conn, fp = setup
-    resume = load(config.resume_path)
-    assert skills.cached(resume, db.get(conn, fp)) is None
-    found = skills.suggest(FakeBackend("Docker"), resume, db.get(conn, fp))
-    skills.remember(conn, resume, db.get(conn, fp), found)
-    assert names(skills.cached(resume, db.get(conn, fp))) == ["Docker"]
-    db.set_description(conn, fp, "Something else entirely")
-    assert skills.cached(resume, db.get(conn, fp)) is None
-
-
-def test_a_posting_without_a_description_is_refused(setup):
-    config, conn, fp = setup
-    db.set_description(conn, fp, " ")
-    with pytest.raises(SkillsError, match="no description"):
-        skills.suggest(FakeBackend(), load(config.resume_path), db.get(conn, fp))
 
 
 # -- choosing -----------------------------------------------------------------
@@ -221,25 +158,20 @@ def client(setup):
     return app.test_client()
 
 
-def test_the_page_gets_suggestions_once_and_saves_the_choice(setup, client, monkeypatch):
+def test_the_page_gets_suggestions_and_saves_the_choice(setup, client):
     fp = setup[2]
-    backend = FakeBackend("Docker", "CI/CD")
-    monkeypatch.setattr(web.llm, "build", lambda cfg: backend)
-    # GET returns instant 0-token local suggestions without calling the LLM.
-    initial = client.get(f"/api/skills/{fp}").get_json()
-    assert initial["chosen"] == [] and initial["source"] == "local"
-    assert "Docker" in [s["name"] for s in initial["suggestions"]]
-    assert len(backend.prompts) == 0
+    first = client.get(f"/api/skills/{fp}").get_json()
+    assert first["chosen"] == [] and "Docker" in [s["name"] for s in first["suggestions"]]
+    saved = client.post(f"/api/skills/{fp}", json={"skills": ["Docker", "ROS 2"]}).get_json()
+    # Not tailored yet: kept for when it is.
+    assert saved["chosen"] == ["Docker", "ROS 2"] and saved["rebuilt"] is False
+    assert client.get(f"/api/skills/{fp}").get_json()["chosen"] == ["Docker", "ROS 2"]
 
-    # Explicit POST calls the LLM and caches the AI suggestions.
-    found = client.post(f"/api/skills/{fp}/suggest", json={}).get_json()["suggestions"]
-    assert [s["name"] for s in found] == ["Docker", "CI/CD"]
 
-    saved = client.post(f"/api/skills/{fp}", json={"skills": ["Docker", "ROS 2"]})
-    assert saved.get_json()["chosen"] == ["Docker", "ROS 2"]
-    again = client.get(f"/api/skills/{fp}").get_json()
-    assert again == {"chosen": ["Docker", "ROS 2"], "suggestions": found, "source": "ai"}
-    assert len(backend.prompts) == 1
+def test_a_posting_without_a_description_has_no_suggestions(setup, client):
+    db.set_description(setup[1], setup[2], " ")
+    setup[1].commit()
+    assert client.get(f"/api/skills/{setup[2]}").get_json()["suggestions"] == []
 
 
 def test_local_suggestions_are_instant_zero_token_and_respect_word_boundaries(setup):
@@ -252,16 +184,10 @@ def test_local_suggestions_are_instant_zero_token_and_respect_word_boundaries(se
     assert "ROS 2" in by_name and by_name["ROS 2"].importance == "preferred"
     assert "Bildverarbeitung" in by_name and by_name["Bildverarbeitung"].closest == "image processing"
     assert "C++" not in by_name  # already in resume
-    # Compact prompt stays small and strips contact details.
-    prompt = skills.build_prompt(resume, db.get(conn, fp))
-    assert "ada@example.com" not in prompt and "OpenCV" in prompt
 
 
-def test_errors_are_answers_the_page_can_show(setup, client, monkeypatch):
+def test_errors_are_answers_the_page_can_show(setup, client):
     fp = setup[2]
-    monkeypatch.setattr(web.llm, "build", lambda cfg: FakeBackend(fail=LLMError("signed out")))
-    reply = client.post(f"/api/skills/{fp}/suggest", json={})
-    assert (reply.status_code, reply.get_json()["error"]) == (502, "signed out")
     assert client.post(f"/api/skills/{fp}", json={"skills": "Docker"}).status_code == 400
     assert client.get("/api/skills/nope").status_code == 404
     assert client.post("/api/skills/nope", json={"skills": []}).status_code == 404
@@ -278,7 +204,3 @@ def test_another_site_cannot_change_the_choice(setup, client):
     reply = client.post(f"/api/skills/{setup[2]}", json={"skills": ["X"]},
                         headers={"Origin": "https://evil.example"})
     assert reply.status_code == 403
-
-
-def test_the_model_schema_accepts_a_plain_answer():
-    assert SkillAdvice.model_validate({"missing": [{"name": "Docker"}]}).missing[0].closest == ""

@@ -149,14 +149,6 @@ def save_extra_skills(conn: sqlite3.Connection, fingerprint: str, skills: list[s
     )
 
 
-def save_skill_suggestions(conn: sqlite3.Connection, fingerprint: str, payload: str) -> None:
-    """The model's suggestions, so opening the job again does not pay twice."""
-    conn.execute(
-        "UPDATE jobs SET skill_suggestions = ? WHERE fingerprint = ?",
-        (payload, fingerprint),
-    )
-
-
 def add_manual(conn: sqlite3.Connection, job: Job) -> str:
     """Store a job you pasted in yourself, approved and ready to tailor.
 

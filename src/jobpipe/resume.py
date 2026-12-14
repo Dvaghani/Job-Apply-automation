@@ -416,7 +416,7 @@ def resolve_projects(resume: Resume, tailored) -> list[tuple[dict, list[str]]]:
     left out.
     """
     tailored_projects = list(getattr(tailored, "projects", None) or [])
-    if tailored_projects:
+    if tailored_projects or getattr(tailored, "edited", False):
         out = []
         printed = {item.project_index for item in tailored_projects}
         for item in tailored_projects:
@@ -426,7 +426,7 @@ def resolve_projects(resume: Resume, tailored) -> list[tuple[dict, list[str]]]:
             bullets = [b.text for b in item.bullets]
             if bullets:
                 out.append((resume.projects[index], bullets))
-        if out:
+        if out or getattr(tailored, "edited", False):
             # One without bullets has nothing to tailor, but still exists.
             return out + [
                 (p, []) for i, p in enumerate(resume.projects)
@@ -491,6 +491,8 @@ def contact_links(basics: dict) -> list[dict]:
 def resume_summary(resume: Resume, tailored) -> str:
     """The summary written for this posting, or the master's own."""
     written = (getattr(tailored, "summary", "") or "").strip()
+    if getattr(tailored, "edited", False):
+        return written
     return written or str(resume.basics.get("summary") or "").strip()
 
 

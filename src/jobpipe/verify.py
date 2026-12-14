@@ -182,6 +182,10 @@ def check_tailoring(
     master = resume.full_text()
     by_index = {role.index: role for role in resume.roles}
 
+    def own(bullet) -> bool:
+        # Only in an edited resume: from the model, a negative index is wrong.
+        return getattr(tailoring, "edited", False) and bullet.source_index < 0
+
     for chosen in tailoring.roles:
         role = by_index.get(chosen.role_index)
         if role is None:
@@ -196,6 +200,11 @@ def check_tailoring(
 
         for bullet in chosen.bullets:
             where = f"{role.name} bullet {bullet.source_index}"
+            if own(bullet):
+                where = f"{role.name}, a bullet you wrote"
+                findings += check_numbers(master, bullet.text, where)
+                findings += check_vocabulary(master, bullet.text, where, language)
+                continue
             if not 0 <= bullet.source_index < len(role.highlights):
                 findings.append(
                     Finding(
@@ -226,6 +235,11 @@ def check_tailoring(
         label = project.get("name", f"project {chosen.project_index}")
         for bullet in chosen.bullets:
             where = f"{label} bullet {bullet.source_index}"
+            if own(bullet):
+                where = f"{label}, a bullet you wrote"
+                findings += check_numbers(master, bullet.text, where)
+                findings += check_vocabulary(master, bullet.text, where, language)
+                continue
             if not 0 <= bullet.source_index < len(highlights):
                 findings.append(
                     Finding("index", where, f"project has {len(highlights)} bullet(s)")

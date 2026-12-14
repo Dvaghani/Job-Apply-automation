@@ -21,12 +21,13 @@ import subprocess
 import sys
 import threading
 from dataclasses import asdict
+from pathlib import Path
 
 from flask import (
     Flask, g, jsonify, redirect, render_template, request, send_file, url_for
 )
 
-from . import db, extapi, llm, onboarding, settings as settings_mod, skills, tasks
+from . import db, edit, extapi, onboarding, settings as settings_mod, skills, tailor, tasks
 from . import folder as folder_mod
 from . import translate
 from . import writing as writing_mod
@@ -39,6 +40,7 @@ from .models import (
     STATUS_SCORED,
     manual_job,
 )
+from .resume import ResumeError
 
 # Generous for any real posting; a limit so a stray paste of a whole web
 # page (or something worse) doesn't land in the database and the prompt.
@@ -419,7 +421,9 @@ def create_app(
         target = request.form.get("from", STATUS_SCORED)
         if target == "dashboard":
             return redirect(url_for("dashboard"))
-        return redirect(url_for("review", status=target))
+        following = request.form.get("next")
+        return redirect(url_for(
+            "review", status=target, _anchor=f"job-{following}" if following else None))
 
     # -- api -------------------------------------------------------------
 
@@ -823,11 +827,10 @@ def create_app(
             return jsonify(error=str(exc)), 502
         return jsonify(ok=True, backend=chosen, text=text)
 
-    # -- skills to add before tailoring --------------------------------------
+    # -- skills to add to a tailored resume -----------------------------------
 
     def _skills_job(fingerprint, language):
         """The job and the resume it would be tailored from, or an error reply."""
-        from .resume import ResumeError
         from .resume import load as load_resume
 
         row = db.get(conn(), fingerprint)
@@ -835,8 +838,7 @@ def create_app(
             return None, None, (jsonify(error="no such job"), 404)
         try:
             # Skills are tool names, the same in both languages: a missing
-            # German master must not stop the Tailor button. Tailoring
-            # makes one.
+            # German master is no reason to refuse.
             return row, load_resume(translate.master_or_english(config, language)), None
         except (ResumeError, ConfigError) as exc:
             return None, None, (jsonify(error=str(exc)), 400)
@@ -846,63 +848,90 @@ def create_app(
 
     @app.get("/api/skills/<fingerprint>")
     def api_skills(fingerprint):
-        """What was chosen before, plus cached AI or instant 0-token local suggestions."""
+        """What was added before, and what the posting names and the resume lacks."""
         row, resume, problem = _skills_job(
             fingerprint, _language(request.args.get("language")))
         if problem:
             return problem
-        known = skills.cached(resume, row)
-        if known is not None:
-            return jsonify(
-                chosen=skills.chosen(row),
-                suggestions=[s.model_dump() for s in known],
-                source="ai",
-            )
         try:
-            local = skills.suggest_local(resume, row)
+            found = skills.suggest_local(resume, row)
         except skills.SkillsError:
-            local = []
-        return jsonify(
-            chosen=skills.chosen(row),
-            suggestions=[s.model_dump() for s in local],
-            source="local",
-        )
-
-    @app.post("/api/skills/<fingerprint>/suggest")
-    def api_skills_suggest(fingerprint):
-        """Ask the model what the posting wants that the resume lacks."""
-        from .enrich import before_tailoring
-
-        body = request.get_json(silent=True) or {}
-        row, resume, problem = _skills_job(fingerprint, _language(body.get("language")))
-        if problem:
-            return problem
-        # Tailoring would fetch a cut-off posting's full text; its list of
-        # requirements is usually in the part that was cut.
-        before_tailoring(config, conn(), [fingerprint])
-        row = db.get(conn(), fingerprint)
-        try:
-            found = skills.suggest(llm.build(config), resume, row)
-        except skills.SkillsError as exc:
-            return jsonify(error=str(exc)), 400
-        except llm.LLMError as exc:
-            return jsonify(error=str(exc)), 502
-        skills.remember(conn(), resume, row, found)
-        conn().commit()
-        return jsonify(ok=True, suggestions=[s.model_dump() for s in found], source="ai")
+            found = []
+        return jsonify(chosen=skills.chosen(row),
+                       suggestions=[s.model_dump() for s in found])
 
     @app.post("/api/skills/<fingerprint>")
+    @_one_at_a_time(documents)
     def api_skills_save(fingerprint):
+        """Remember the skills, and put them in the resume if there is one."""
         body = request.get_json(silent=True) or {}
-        if db.get(conn(), fingerprint) is None:
+        row = db.get(conn(), fingerprint)
+        if row is None:
             return jsonify(error="no such job"), 404
         try:
             names = skills.clean(body.get("skills"))
-        except skills.SkillsError as exc:
+            made = _has_resume(row)
+            if made:
+                _not_while_tailoring()
+                tailor.change_skills(config, row, names)
+        except (ValueError, ConfigError, ResumeError) as exc:
             return jsonify(error=str(exc)), 400
         db.save_extra_skills(conn(), fingerprint, names)
         conn().commit()
-        return jsonify(ok=True, chosen=names)
+        return jsonify(ok=True, chosen=names, rebuilt=made, pdf=_has_pdf(row))
+
+    # -- editing the tailored resume -----------------------------------------
+
+    def _has_resume(row) -> bool:
+        return bool(row["output_dir"]) and bool(tailor.load_states(Path(row["output_dir"])))
+
+    def _has_pdf(row) -> bool:
+        return bool(row["output_dir"]) and (
+            Path(row["output_dir"]) / folder_mod.RESUME_PDF).is_file()
+
+    def _not_while_tailoring() -> None:
+        task = app.runner.current()
+        if task is not None and task.command in ("tailor", "run", "rerender"):
+            raise ValueError("a resume is being tailored right now. Save again when it is done.")
+
+    @app.route("/resume/<fingerprint>")
+    def resume_editor(fingerprint):
+        row = db.get(conn(), fingerprint)
+        if row is None:
+            return "no such job", 404
+        directory = Path(row["output_dir"]) if row["output_dir"] else None
+        made = {lang: t for t, lang in tailor.load_states(directory)} if directory else {}
+        shown = folder_mod.shown_language(directory) if directory else ""
+        language = request.args.get("language")
+        if language not in made:
+            language = shown if shown in made else next(iter(made), "en")
+        sheet, problem = None, ""
+        if made:
+            try:
+                sheet = edit.to_form(config, row, made[language], language)
+            except (ValueError, ConfigError, ResumeError) as exc:
+                problem = str(exc)
+        return render_template(
+            "resume.html", page="dashboard", job=_job_json(row), sheet=sheet,
+            problem=problem, language=language, made=sorted(made),
+            has_pdf=language == shown and _has_pdf(row),
+        )
+
+    @app.post("/api/resume/<fingerprint>/save")
+    @_one_at_a_time(documents)
+    def api_resume_save(fingerprint):
+        row = db.get(conn(), fingerprint)
+        if row is None:
+            return jsonify(error="no such job"), 404
+        body = request.get_json(silent=True) or {}
+        try:
+            _not_while_tailoring()
+            added, findings = edit.save(config, row, body)
+        except (ValueError, ConfigError, ResumeError) as exc:
+            return jsonify(error=str(exc)), 400
+        db.save_extra_skills(conn(), fingerprint, added)
+        conn().commit()
+        return jsonify(ok=True, pdf=_has_pdf(row), check=[str(f) for f in findings])
 
     extapi.register(app, config, app.ext_token, conn)
     # Planning a form renders the resume's PDF if there is none yet.

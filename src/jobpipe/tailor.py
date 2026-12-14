@@ -239,6 +239,17 @@ class Tailoring(BaseModel):
     )
 
 
+# The `source_index` of a bullet the candidate wrote, not the master.
+OWN_BULLET = -1
+
+
+class EditedTailoring(Tailoring):
+    """One the candidate changed by hand. It prints exactly as it stands:
+    nothing is put back from the master. Not what the model is asked for."""
+
+    edited: bool = True
+
+
 def _resume_for_prompt(resume: Resume) -> str:
     """Render the master with explicit indices, so the model can cite them."""
     lines = [f"Name: {resume.name}", ""]
@@ -374,7 +385,12 @@ def complete_from_master(resume: Resume, tailoring: Tailoring) -> Tailoring:
 
     Order is the model's where it expressed one: restored items follow the
     ones it ranked, in the master's order.
+
+    A resume the candidate edited is left alone: what they took out is meant
+    to be out.
     """
+    if getattr(tailoring, "edited", False):
+        return tailoring
     chosen_roles = {r.role_index: r for r in tailoring.roles}
     roles = []
     for role in resume.roles:
@@ -722,17 +738,21 @@ def write_outputs(
 
 
 def load_states(directory: Path) -> list[tuple[Tailoring, str]]:
-    """Every saved Tailoring in an application folder, one per language."""
+    """Every saved Tailoring in an application folder, one per language.
+
+    The language on top of the folder comes last, so that rebuilding all of
+    them in order leaves it there.
+    """
     out = []
+    shown = folder.shown_language(directory)
     for state in sorted(folder.work_dir(directory).glob(TAILORING_STATE_GLOB)):
         try:
             data = json.loads(state.read_text(encoding="utf-8"))
-            out.append(
-                (Tailoring.model_validate(data["tailoring"]), data.get("language", "en"))
-            )
+            kind = EditedTailoring if data["tailoring"].get("edited") else Tailoring
+            out.append((kind.model_validate(data["tailoring"]), data.get("language", "en")))
         except (json.JSONDecodeError, KeyError, ValueError) as exc:
             log.warning("%s is unreadable: %s", state, exc)
-    return out
+    return sorted(out, key=lambda item: item[1] == shown)
 
 
 def saved_extra_skills(directory: Path, language: str) -> list[str]:
@@ -789,6 +809,62 @@ def untailor(config, conn, fingerprints: list[str]) -> dict:
     return {"removed": removed, "cleared": cleared, "failed": failed}
 
 
+STALE = (
+    "your profile has different roles or bullets than when this resume was "
+    "tailored, so its bullets could land under the wrong job. Tailor the job again first"
+)
+
+
+class RebuildError(ValueError):
+    """The documents cannot be rebuilt, in words fit for the page."""
+
+
+def rebuild(
+    config, row, tailoring: Tailoring, language: str, extra_skills: list[str],
+) -> list:
+    """Make a job's documents again from decisions already taken, without the
+    model. Returns what verification found."""
+    from .resume import load as load_resume
+
+    directory = Path(row["output_dir"])
+    resume = load_resume(config.resume_for(language))
+    if not state_fits_master(directory, language, resume):
+        raise RebuildError(STALE)
+    # The letter on disk is the one that counts: it may have been edited
+    # since, and the saved state only knows the first draft.
+    letter = folder.work_dir(directory) / f"cover-letter{suffix_for(language)}.md"
+    if letter.is_file():
+        tailoring.cover_letter = letter.read_text(encoding="utf-8")
+    resume = skills_mod.with_skills(resume, extra_skills, language)
+    # States saved before the full-master policy hold a subset.
+    complete_from_master(resume, tailoring)
+    job_text = " ".join(filter(None, [row["company"], row["title"], row["description"]]))
+    findings = check_tailoring(resume, tailoring, job_text, language, extra_skills)
+    write_outputs(directory, resume, tailoring, row, findings, language, extra_skills)
+    return findings
+
+
+def change_skills(config, row, names: list[str]) -> None:
+    """Make `names` the skills added to this job's finished resume.
+
+    Only its skills section changes, in every language it was made in.
+    """
+    from .resume import load as load_resume
+
+    directory = Path(row["output_dir"])
+    shown = folder.shown_language(directory)
+    for tailoring, language in load_states(directory):
+        extra = skills_mod.not_listed(load_resume(config.resume_for(language)), names)
+        tailoring.selected_skills = skills_mod.swap(
+            tailoring.selected_skills, saved_extra_skills(directory, language), extra)
+        try:
+            rebuild(config, row, tailoring, language, extra)
+        except RebuildError:
+            if language == shown:
+                raise
+            log.warning("left the %s version as it was; tailor it again", language)
+
+
 def rerender(config, conn, fingerprints: list[str]) -> dict:
     """Rebuild an application's documents from its saved Tailoring.
 
@@ -797,7 +873,6 @@ def rerender(config, conn, fingerprints: list[str]) -> dict:
     before it — otherwise every such fix costs one paid call per job.
     """
     from . import db
-    from .resume import load as load_resume
 
     done = skipped = failed = 0
 
@@ -819,34 +894,14 @@ def rerender(config, conn, fingerprints: list[str]) -> dict:
             skipped += 1
             continue
 
-        job_text = " ".join(
-            filter(None, [row["company"], row["title"], row["description"]])
-        )
         rebuilt = False
         for tailoring, language in states:
-            resume = load_resume(config.resume_for(language))
-            if not state_fits_master(directory, language, resume):
-                log.warning(
-                    "%s @ %s (%s) was tailored from a master with different "
-                    "roles or bullets, so its bullets could land under the "
-                    "wrong job. Run `jobpipe untailor %s`, then `jobpipe "
-                    "tailor %s`.", row["title"], row["company"], language,
-                    fingerprint, fingerprint,
-                )
+            try:
+                rebuild(config, row, tailoring, language,
+                        saved_extra_skills(directory, language))
+            except RebuildError as exc:
+                log.warning("%s @ %s (%s): %s", row["title"], row["company"], language, exc)
                 continue
-            # States saved before the full-master policy hold a subset.
-            # The letter on disk is the one that counts: it may have been
-            # edited since, and the saved state only knows the first draft.
-            letter = folder.work_dir(directory) / f"cover-letter{suffix_for(language)}.md"
-            if letter.is_file():
-                tailoring.cover_letter = letter.read_text(encoding="utf-8")
-            extra = saved_extra_skills(directory, language)
-            resume = skills_mod.with_skills(resume, extra, language)
-            complete_from_master(resume, tailoring)
-            findings = check_tailoring(resume, tailoring, job_text, language, extra)
-            write_outputs(
-                directory, resume, tailoring, row, findings, language, extra
-            )
             log.info("rebuilt %s (%s)", directory, language)
             rebuilt = True
         if rebuilt:

@@ -488,17 +488,22 @@ change it, use **Personal website** on the Profile page. It is saved in every ma
 resume tailored from then on; `jobpipe rerender` adds it to finished ones
 without a model call.
 
-**Skills before tailoring (optional).** Off by default so pressing **Tailor**
-starts right away with zero extra tokens. Turn on **Pick skills first** in the
-Tailor card to see the skills a posting asks for that your resume does not
-mention, since applicant tracking systems match words. Suggestions are matched
-locally first (instant, 0 tokens); press **Ask AI for more** if you want a
-compact model check, which is then cached for that job. Nothing is ticked for
-you: tick the ones you really have, type others into the box, or go on without
-any. They are printed as a group of their own in that job's resume, and listed
-in its notes.md. Your master stays as it is, and a bullet that claims to have
-*used* one is flagged like any other invention. **Tailor approved** and
-`jobpipe tailor` do not ask; they use what you chose for each job before.
+**Skills after tailoring.** Press **Add skills** on a tailored job to see the
+words its posting uses that your resume does not mention, since applicant
+tracking systems match words. They are found by a built-in skill list, not by a
+model. Nothing is ticked for you: tick the ones you really have, or type your
+own. The resume is then rebuilt from its saved tailoring with them as a group
+of their own, and they are listed in its notes.md; nothing else changes and no
+AI is used. Your master stays as it is, the skills are kept if you tailor the
+job again, and a bullet that claims to have *used* one is flagged like any
+other invention.
+
+**Editing a tailored resume.** **Edit resume** opens its summary, skills and
+every line under your jobs and projects: change, reorder, remove or add lines,
+and **Save** makes resume.pdf again without AI. What you remove stays out, and
+`jobpipe rerender` keeps your edits; only tailoring the job again replaces them.
+Anything your profile does not back up is pointed out, not blocked. Names,
+dates, links and education are changed in your profile.
 
 **Tailoring.** Every generated resume carries your master in full. For each
 job you approved, Claude reorders your bullets so the ones that matter for
