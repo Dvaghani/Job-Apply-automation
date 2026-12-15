@@ -4,28 +4,49 @@
 {% block subtitle %}{{ job.title }} — {{ job.company }}{% if job.location %} · {{ job.location }}{% endif %}
   · <a href="/">back to dashboard</a>{% endblock %}
 {% block style %}
-  .cols{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
-  @media(max-width:960px){.cols{grid-template-columns:1fr}}
+  /* This page is for working on a long text: use the width there is. */
+  .wrap{max-width:1680px}
+  .cols{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:22px;align-items:start}
+  .cols.nopreview{grid-template-columns:minmax(0,1fr)}
+  .cols.nopreview #form{max-width:980px}
+  @media(max-width:1100px){.cols{grid-template-columns:1fr}}
+  /* Stays in view below the site's own sticky top bar, Save included. */
   .bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 14px;
-    position:sticky;top:0;z-index:2;background:var(--bg);padding:10px 0}
+    position:sticky;top:64px;z-index:2;background:var(--bg);padding:10px 0;
+    border-bottom:1px solid var(--line)}
+  @media(max-width:860px){.bar{top:0}}
   .bar .gap{flex:1}
-  .pdf{position:sticky;top:64px;width:100%;height:calc(100vh - 90px);min-height:480px;
+  .bar label{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--muted)}
+  .pdf{position:sticky;top:136px;width:100%;height:calc(100vh - 150px);min-height:560px;
     border:1px solid var(--line);border-radius:var(--radius);background:#fff}
-  .err{color:#dc2626;font-size:13.5px}.okmsg{color:var(--good);font-size:13.5px}
+  .err{color:#dc2626;font-size:14px}.okmsg{color:var(--good);font-size:14px}
   .btn[hidden],button[hidden]{display:none}
   .note{border:1px solid var(--line);border-radius:var(--radius);padding:10px 14px;
-    margin:0 0 14px;font-size:14px;color:var(--muted)}
-  .entry{border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;margin:0 0 12px}
+    margin:0 0 14px;font-size:14.5px;color:var(--muted)}
+  #form h2{margin:26px 0 10px}
   #form>h2:first-child{margin-top:0}
-  .entry h3{margin:0 0 10px;font-size:15px}.entry h3 small{color:var(--muted);font-weight:400}
-  .entry textarea,#summary{width:100%;font:inherit;font-size:14.5px;line-height:1.5;
-    padding:9px 11px;resize:vertical;min-height:0}
-  .line{display:flex;gap:8px;align-items:flex-start;margin:0 0 8px}
-  .line div{display:flex;flex-direction:column;gap:4px}
-  .line button{min-height:26px;min-width:30px;padding:0 8px;font-size:12px}
-  .pick{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0 0 12px}
-  .pick label{display:flex;gap:6px;align-items:center;font-size:14px}
-  .gone{color:var(--muted);font-size:13px;margin:0 0 8px}
+  .entry{border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;
+    margin:0 0 14px;background:var(--surface)}
+  .entry h3{margin:0 0 12px;font-size:16.5px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+  .entry h3 small{color:var(--muted);font-weight:400;font-size:14px}
+  .entry h3 .tools{margin-left:auto;display:flex;gap:6px}
+  .entry textarea,#summary{width:100%;font:inherit;font-size:16px;line-height:1.55;
+    padding:11px 13px;resize:vertical;min-height:0}
+  #summary{min-height:120px}
+  .wide{width:100%;font:inherit;font-size:16px;padding:10px 12px}
+  .line{display:flex;gap:10px;align-items:flex-start;margin:0 0 10px}
+  .line div{display:flex;flex-direction:column;gap:5px}
+  .line button,.tools button{min-height:32px;min-width:36px;padding:0 10px;font-size:14px}
+  .pick{display:flex;flex-wrap:wrap;gap:8px 18px;margin:6px 0 14px}
+  .pick label{display:flex;gap:7px;align-items:center;font-size:15px}
+  .gone{color:var(--muted);font-size:14px;margin:0 0 10px}
+  .own{display:grid;grid-template-columns:2fr 1fr;gap:8px 12px;margin:0 0 12px}
+  .own label{display:flex;flex-direction:column;gap:4px;font-size:13.5px;color:var(--muted)}
+  .own label.full{grid-column:1/-1}
+  .own input{font:inherit;font-size:15.5px;padding:9px 11px}
+  .adder{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .adder select{font:inherit;font-size:15px;padding:8px 10px;min-width:260px}
+  .hint{color:var(--muted);font-size:13.5px;margin:6px 0 0}
 {% endblock %}
 {% block content %}
 {% set names = {'en': 'English', 'de': 'German'} %}
@@ -34,25 +55,38 @@
   <b>There is no tailored resume for this job yet.</b> Press <b>Tailor</b> on the dashboard first.{% endif %}</div>
 {% else %}
 <div class="note">Change the text and press <b>Save</b>; resume.pdf is made again without AI.
-  Name, dates, links and education come from your <a href="{{ url_for('profile_page') }}">profile</a>.</div>
+  Your name, contact details, dates and education come from your
+  <a href="{{ url_for('profile_page') }}">profile</a>.</div>
 <div class="bar">
   {% if made|length > 1 %}<select id="language" aria-label="Language">
     {% for lang in made %}<option value="{{ lang }}" {{ 'selected' if lang == language }}>{{ names[lang] or lang }}</option>{% endfor %}
   </select>{% endif %}
+  <label>Style
+    <select id="style">
+      {% for key, label in styles.items() %}<option value="{{ key }}" {{ 'selected' if key == style }}>{{ label }}</option>{% endfor %}
+    </select></label>
   <span class="okmsg" id="msg" role="status"></span><span class="err" id="err" role="alert"></span>
   <span class="gap"></span>
-  <a class="btn" id="pdf" href="/doc/{{ job.fingerprint }}/resume.pdf" target="_blank"{{ '' if has_pdf else ' hidden' }}>PDF</a>
+  <button type="button" id="toggle">Hide preview</button>
+  <a class="btn" id="pdf" href="/doc/{{ job.fingerprint }}/resume.pdf" target="_blank"{{ '' if has_pdf else ' hidden' }}>Open PDF</a>
   <button class="yes" id="save">Save</button>
 </div>
-<div class="cols">
+<div class="cols" id="cols">
   <div id="form">
+    <h2><label for="headline">Title under your name</label></h2>
+    <input class="wide" type="text" id="headline" maxlength="300">
+    <p class="hint" id="headline-hint"></p>
     <h2><label for="summary">Summary</label></h2>
     <textarea id="summary" maxlength="2000"></textarea>
     <h2>Skills</h2>
     <div class="entry" id="skills"></div>
     <h2>Experience</h2><div id="roles"></div>
     <h2>Projects</h2><div id="projects"></div>
-    <div class="note" id="check" hidden></div>
+    <div class="adder">
+      <select id="spare" aria-label="Project to add"></select>
+      <button type="button" id="add-project">Add project</button>
+    </div>
+    <div class="note" id="check" hidden style="margin-top:18px"></div>
   </div>
   <iframe class="pdf" id="view" title="resume.pdf"{{ '' if has_pdf else ' hidden' }}
     {% if has_pdf %}src="/doc/{{ job.fingerprint }}/resume.pdf#navpanes=0&view=FitH"{% endif %}></iframe>
@@ -65,6 +99,7 @@
 (function(){
   "use strict";
   var FP={{ job.fingerprint | tojson }},LANG={{ language | tojson }},sheet={{ sheet | tojson }};
+  var spare=sheet.spare_projects.slice();
   function $(id){return document.getElementById(id);}
   function el(tag,attrs,text){
     var node=document.createElement(tag);
@@ -73,23 +108,54 @@
     return node;
   }
   var dirty=false;
-  function changed(){dirty=true;$("msg").textContent="Not saved yet";}
+  function changed(){dirty=true;$("msg").textContent="Not saved yet";$("err").textContent="";}
   function grow(area){area.style.height="auto";area.style.height=(area.scrollHeight+2)+"px";}
+  function button(label,act,title){
+    return el("button",{type:"button","data-do":act,title:title,"aria-label":title},label);
+  }
 
   function line(bullet){
     var row=el("div",{"class":"line"}),area=el("textarea",{rows:1,maxlength:2000,"aria-label":"Line"});
     area.value=bullet.text;row.dataset.source=bullet.source;
     var side=el("div");
-    [["↑","up","Move up"],["✕","remove","Remove this line"]].forEach(function(b){
-      side.appendChild(el("button",{type:"button","data-do":b[1],title:b[2],"aria-label":b[2]},b[0]));});
+    side.appendChild(button("↑","up","Move this line up"));
+    side.appendChild(button("✕","remove","Remove this line"));
     row.appendChild(area);row.appendChild(side);
     return row;
   }
+  function field(label,name,value,full){
+    var box=el("label",full?{"class":"full"}:{},label);
+    var input=el("input",{type:"text",maxlength:name==="dates"?60:300,"data-field":name});
+    input.value=value||"";box.appendChild(input);return box;
+  }
   function entry(item,kind){
-    var box=el("div",{"class":"entry","data-index":item.index});
-    var title=el("h3",{},item.title+(item.where?", "+item.where:"")+" ");
-    title.appendChild(el("small",{},item.dates));box.appendChild(title);
-    box.appendChild(el("p",{"class":"gone"},"No lines: this "+kind+" is left out of the resume."));
+    var box=el("div",{"class":"entry"});
+    if(item.index!=null)box.dataset.index=item.index;
+    var title=el("h3");
+    if(kind==="project"&&item.own){
+      box.dataset.own="1";
+      title.appendChild(document.createTextNode("A project you added"));
+    }else{
+      title.appendChild(document.createTextNode(item.title+(item.where?", "+item.where:"")));
+      title.appendChild(el("small",{},item.dates));
+    }
+    if(kind==="project"){
+      var tools=el("span",{"class":"tools"});
+      tools.appendChild(button("↑","project-up","Move this project up"));
+      tools.appendChild(button("↓","project-down","Move this project down"));
+      tools.appendChild(button("Remove project","project-remove","Remove this project from the resume"));
+      title.appendChild(tools);
+    }
+    box.appendChild(title);
+    if(kind==="project"&&item.own){
+      var own=el("div",{"class":"own"});
+      own.appendChild(field("Name","name",item.title));
+      own.appendChild(field("Dates, for example 2025","dates",item.dates));
+      own.appendChild(field("Link (optional)","link",item.link,true));
+      box.appendChild(own);
+    }
+    box.appendChild(el("p",{"class":"gone"},kind==="project"?
+      "No lines yet: only its name is printed.":"No lines: this job is left out of the resume."));
     var lines=el("div",{"class":"lines"});
     item.bullets.forEach(function(b){lines.appendChild(line(b));});
     box.appendChild(lines);
@@ -97,15 +163,25 @@
     return box;
   }
   function empties(){
-    document.querySelectorAll(".entry[data-index]").forEach(function(box){
-      box.querySelector(".gone").hidden=!!box.querySelector(".line");});
+    document.querySelectorAll("#form .entry .gone").forEach(function(note){
+      note.hidden=!!note.parentNode.querySelector(".line");});
   }
   function tick(name,on){
     var label=el("label"),input=el("input",{type:"checkbox"});
     input.checked=on;input.value=name;label.appendChild(input);
     label.appendChild(document.createTextNode(name));return label;
   }
+  function fillSpare(){
+    var select=$("spare");select.textContent="";
+    select.appendChild(el("option",{value:"new"},"A new project, written here"));
+    spare.forEach(function(p,n){
+      select.appendChild(el("option",{value:String(n)},"From your profile: "+p.title));});
+  }
 
+  $("headline").value=sheet.headline;
+  $("headline-hint").textContent=sheet.profile_headline?
+    "Your profile says “"+sheet.profile_headline+"”. Change it here for this job only.":
+    "Shown under your name on this resume only.";
   $("summary").value=sheet.summary;
   sheet.skills.forEach(function(g){
     if(g.name)$("skills").appendChild(el("b",{},g.name));
@@ -113,12 +189,12 @@
     g.skills.forEach(function(s){pick.appendChild(tick(s.name,s.on));});
     $("skills").appendChild(pick);
   });
-  var own=el("input",{type:"text",id:"own",maxlength:500,style:"width:100%",
+  var own=el("input",{type:"text",id:"own","class":"wide",maxlength:500,
     placeholder:"Add more, separated by commas: Docker, ROS 2","aria-label":"Add skills"});
   $("skills").appendChild(own);
   sheet.roles.forEach(function(r){$("roles").appendChild(entry(r,"job"));});
   sheet.projects.forEach(function(p){$("projects").appendChild(entry(p,"project"));});
-  empties();
+  fillSpare();empties();
   function growAll(){document.querySelectorAll("#form textarea").forEach(grow);}
   growAll();window.addEventListener("resize",growAll);
 
@@ -126,25 +202,75 @@
     if(ev.target.tagName==="TEXTAREA")grow(ev.target);changed();});
   $("form").addEventListener("click",function(ev){
     var btn=ev.target.closest("button[data-do]");if(!btn)return;
-    var row=btn.closest(".line"),act=btn.dataset.do;
+    var row=btn.closest(".line"),box=btn.closest(".entry"),act=btn.dataset.do;
     if(act==="add"){
       var made=line({source:-1,text:""});
-      btn.parentNode.querySelector(".lines").appendChild(made);
+      box.querySelector(".lines").appendChild(made);
       grow(made.firstChild);made.firstChild.focus();
     }
     if(act==="remove")row.remove();
     if(act==="up"&&row.previousElementSibling)row.parentNode.insertBefore(row,row.previousElementSibling);
+    if(act==="project-up"&&box.previousElementSibling)box.parentNode.insertBefore(box,box.previousElementSibling);
+    if(act==="project-down"&&box.nextElementSibling)box.parentNode.insertBefore(box.nextElementSibling,box);
+    if(act==="project-remove"){
+      // One from the profile can be added back from the list below.
+      if(box.dataset.index!=null){
+        var gone=sheet.spare_projects.concat(sheet.projects).filter(function(p){
+          return p.index===+box.dataset.index;})[0];
+        if(gone)spare.push(gone);fillSpare();
+      }
+      box.remove();
+    }
     empties();changed();
+  });
+  $("add-project").addEventListener("click",function(){
+    var pick=$("spare").value,item;
+    if(pick==="new")item={index:null,own:true,title:"",dates:"",link:"",bullets:[{source:-1,text:""}]};
+    else{item=spare.splice(+pick,1)[0];fillSpare();}
+    var box=entry(item,"project");$("projects").appendChild(box);
+    empties();growAll();changed();
+    var first=box.querySelector("input,textarea");if(first)first.focus();
   });
   window.addEventListener("beforeunload",function(ev){if(dirty)ev.preventDefault();});
   if($("language"))$("language").addEventListener("change",function(){
     location.href="/resume/"+FP+"?language="+this.value;});
+  $("toggle").addEventListener("click",function(){
+    var off=$("cols").classList.toggle("nopreview");
+    $("view").style.display=off?"none":"";this.textContent=off?"Show preview":"Hide preview";
+    growAll();
+  });
+
+  function showPdf(ok){
+    $("pdf").hidden=$("view").hidden=!ok;
+    if(ok)$("view").src="/doc/"+FP+"/resume.pdf?v="+Date.now()+"#navpanes=0&view=FitH";
+    else $("err").textContent="The PDF could not be made. The terminal running the dashboard says why.";
+  }
+  function post(url,body){
+    return fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+      .then(function(r){return r.json().then(function(d){
+        if(!r.ok)throw new Error(d.error||("HTTP "+r.status));return d;});});
+  }
+  var styleWas=$("style").value;
+  $("style").addEventListener("change",function(){
+    var select=this;
+    if(dirty&&!confirm("Changing the style shows the last saved text. Your unsaved changes stay on this page; press Save after to keep them. Go on?")){
+      select.value=styleWas;return;}
+    select.disabled=true;$("msg").textContent="Changing the style…";$("err").textContent="";
+    post("/api/resume/"+FP+"/style",{style:select.value})
+      .then(function(d){styleWas=select.value;$("msg").textContent=dirty?"Style changed. Your edits are not saved yet":"Style changed ✓";showPdf(d.pdf);})
+      .catch(function(e){select.value=styleWas;$("msg").textContent="";$("err").textContent=e.message;})
+      .then(function(){select.disabled=false;});
+  });
 
   function entries(id){
     return Array.prototype.map.call($(id).querySelectorAll(".entry"),function(box){
-      return {index:+box.dataset.index,bullets:Array.prototype.map.call(
+      var item={bullets:Array.prototype.map.call(
         box.querySelectorAll(".line"),function(row){
           return {source:+row.dataset.source,text:row.querySelector("textarea").value};})};
+      if(box.dataset.own){
+        box.querySelectorAll("[data-field]").forEach(function(i){item[i.dataset.field]=i.value;});
+      }else item.index=+box.dataset.index;
+      return item;
     });
   }
   // A comma in brackets is part of the skill: "CI/CD (GitHub Actions, GitLab CI)".
@@ -156,11 +282,9 @@
     var picked=Array.prototype.map.call(
       $("skills").querySelectorAll("input:checked"),function(i){return i.value;});
     button.disabled=true;$("msg").textContent="Making resume.pdf…";$("err").textContent="";dirty=false;
-    fetch("/api/resume/"+FP+"/save",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({language:LANG,summary:$("summary").value,skills:picked.concat(mine),
-        roles:entries("roles"),projects:entries("projects")})})
-      .then(function(r){return r.json().then(function(d){
-        if(!r.ok)throw new Error(d.error||("HTTP "+r.status));return d;});})
+    post("/api/resume/"+FP+"/save",{language:LANG,headline:$("headline").value,
+        summary:$("summary").value,skills:picked.concat(mine),
+        roles:entries("roles"),projects:entries("projects")})
       .then(function(d){
         if(mine.length){
           var pick=el("div",{"class":"pick"});
@@ -168,10 +292,7 @@
           $("skills").insertBefore(pick,own);own.value="";
         }
         $("msg").textContent=dirty?"Saved, but you changed more since":(d.pdf?"Saved ✓":"");
-        if(!d.pdf)$("err").textContent="Your text is saved, but the PDF could not be made. "+
-          "The terminal running the dashboard says why.";
-        $("pdf").hidden=$("view").hidden=!d.pdf;
-        if(d.pdf)$("view").src="/doc/"+FP+"/resume.pdf?v="+Date.now()+"#navpanes=0&view=FitH";
+        showPdf(d.pdf);
         var check=$("check");check.hidden=!d.check.length;check.textContent="";
         if(d.check.length){
           check.appendChild(el("b",{},"Not in your profile, so check that it is right:"));

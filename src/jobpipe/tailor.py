@@ -21,8 +21,8 @@ from . import llm
 from .llm import LLMError
 from .models import is_unsolicited, stated_company
 from .resume import (
-    DENSITY, Resume, render_cover_html, render_html, render_latex, render_markdown,
-    project_facts,
+    Resume, densities, known_style, render_cover_html, render_html, render_latex,
+    render_markdown, project_facts,
 )
 from . import folder
 from . import skills as skills_mod
@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 MAX_DESCRIPTION_CHARS = 8000
 
 # Two pages, never three. Every generated resume carries the master in
-# full, so the layout tightens itself (see `resume.DENSITY`) until it fits;
+# full, so the layout tightens itself (see `resume.densities`) until it fits;
 # past the tightest preset, say so rather than let it ship.
 RESUME_PAGE_LIMIT = 2
 
@@ -265,11 +265,28 @@ class Tailoring(BaseModel):
 OWN_BULLET = -1
 
 
+class OwnProject(BaseModel):
+    """A project the candidate wrote in the editor, not in the master."""
+
+    name: str
+    dates: str = ""
+    link: str = ""
+    bullets: list[str] = Field(default_factory=list)
+    # Where it is printed among the projects, counted from 0.
+    position: int = 0
+
+
 class EditedTailoring(Tailoring):
     """One the candidate changed by hand. It prints exactly as it stands:
     nothing is put back from the master. Not what the model is asked for."""
 
     edited: bool = True
+    # The line under the name, for this resume only. Empty: the profile's.
+    headline: str = ""
+    own_projects: list[OwnProject] = Field(default_factory=list)
+    # Saved by an editor that lists every project to print, so one kept
+    # without lines still prints. Older edits dropped those.
+    projects_chosen: bool = False
 
 
 def _resume_for_prompt(resume: Resume) -> str:
@@ -629,8 +646,12 @@ def write_outputs(
     findings: list,
     language: str = "en",
     extra_skills: list[str] | None = None,
+    style: str | None = None,
 ) -> list[Path]:
     """Write the tailored artifacts. Returns the paths written.
+
+    `style` is the resume's layout (see `resume.STYLES`); it is saved with
+    the decisions, so a rebuild keeps it.
 
     The resume the user sends is the LaTeX one: `resume.tex` is written,
     compiled with pdflatex, and that PDF is what a form uploads. Markdown
@@ -643,6 +664,7 @@ def write_outputs(
     work.mkdir(parents=True, exist_ok=True)
     written = []
     sfx = suffix_for(language)
+    style = known_style(style)
 
     # What the model decided, kept so the documents can be rebuilt without
     # asking it again. Every template change until now cost a fresh call per
@@ -654,6 +676,7 @@ def write_outputs(
                 "language": language,
                 "master_shape": master_shape(resume),
                 "extra_skills": list(extra_skills or []),
+                "style": style,
                 "tailoring": tailoring.model_dump(),
             },
             indent=2, ensure_ascii=False,
@@ -686,9 +709,9 @@ def write_outputs(
 
     # Build at the reference spacing first; only if that runs past the page
     # limit, rebuild one notch tighter, and so on down the ladder.
-    for density in range(len(DENSITY)):
+    for density in range(len(densities(style))):
         resume_tex.write_text(
-            render_latex(resume, tailoring, row["title"], language, density),
+            render_latex(resume, tailoring, row["title"], language, density, style),
             encoding="utf-8",
         )
         pdf, pages = write_latex_pdf(resume_tex)
@@ -791,6 +814,19 @@ def saved_extra_skills(directory: Path, language: str) -> list[str]:
         return []
 
 
+def saved_style(directory: Path, language: str, default: str | None = None) -> str:
+    """The layout these documents were made in; `default` if none were.
+
+    Documents saved before there was a choice were all made in the classic
+    style, and stay in it until another is picked for them.
+    """
+    try:
+        data = json.loads((folder.work_dir(directory) / state_name(language)).read_text(encoding="utf-8"))
+        return known_style(data.get("style") or "classic")
+    except (OSError, ValueError):
+        return known_style(default)
+
+
 def untailor(config, conn, fingerprints: list[str]) -> dict:
     """Delete tailored documents and return the jobs to the tailoring queue.
 
@@ -848,9 +884,11 @@ class RebuildError(ValueError):
 
 def rebuild(
     config, row, tailoring: Tailoring, language: str, extra_skills: list[str],
+    style: str | None = None,
 ) -> list:
     """Make a job's documents again from decisions already taken, without the
-    model. Returns what verification found."""
+    model. Returns what verification found. `style` changes the layout; by
+    default the one they were made in is kept."""
     from .resume import load as load_resume
 
     directory = Path(row["output_dir"])
@@ -867,8 +905,30 @@ def rebuild(
     complete_from_master(resume, tailoring)
     job_text = " ".join(filter(None, [row["company"], row["title"], row["description"]]))
     findings = check_tailoring(resume, tailoring, job_text, language, extra_skills)
-    write_outputs(directory, resume, tailoring, row, findings, language, extra_skills)
+    style = style or saved_style(directory, language, default_style(config))
+    write_outputs(directory, resume, tailoring, row, findings, language, extra_skills, style)
     return findings
+
+
+def default_style(config) -> str:
+    """The layout a newly tailored resume gets."""
+    return known_style(getattr(config, "resume_style", None))
+
+
+def change_style(config, row, style: str) -> None:
+    """Lay this job's resume out in `style`, in every language it was made in."""
+    if known_style(style) != style:
+        raise RebuildError(f"there is no resume style called {style!r}")
+    directory = Path(row["output_dir"])
+    shown = folder.shown_language(directory)
+    for tailoring, language in load_states(directory):
+        try:
+            rebuild(config, row, tailoring, language,
+                    saved_extra_skills(directory, language), style)
+        except RebuildError:
+            if language == shown:
+                raise
+            log.warning("left the %s version as it was; tailor it again", language)
 
 
 def change_skills(config, row, names: list[str]) -> None:
@@ -995,7 +1055,9 @@ def run(
         findings = check_tailoring(job_resume, result, job_text, language, extra)
         directory = output_dir(config.output_dir, row)
         write_outputs(
-            directory, job_resume, result, row, findings, language, extra
+            directory, job_resume, result, row, findings, language, extra,
+            # Tailoring again keeps the style picked for this job.
+            saved_style(directory, language, default_style(config)),
         )
         db.mark_tailored(conn, fingerprint, str(directory))
         conn.commit()

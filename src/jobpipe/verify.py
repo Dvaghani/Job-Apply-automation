@@ -248,6 +248,13 @@ def check_tailoring(
             findings += check_numbers(highlights[bullet.source_index], bullet.text, where)
             findings += check_vocabulary(master, bullet.text, where, language)
 
+    # Projects written in the editor: every line is the candidate's own.
+    for item in getattr(tailoring, "own_projects", None) or []:
+        where = f"{item.name}, a project you added"
+        for text in item.bullets:
+            findings += check_numbers(master, text, where)
+            findings += check_vocabulary(master, text, where, language)
+
     # Selection-only is by index into the master. A bad one silently drops a
     # project from the output, so say so rather than let the resume come out
     # quietly shorter than intended.

@@ -672,7 +672,7 @@ def test_every_absent_setting_shows_what_the_pipeline_uses(config):
         "backend": loaded.backend, "cli_model": loaded.cli_model,
         "agy_model": loaded.agy_model, "model": loaded.model,
         "gemini_model": loaded.gemini_model, "concurrency": loaded.concurrency,
-        "min_score": loaded.min_score,
+        "min_score": loaded.min_score, "resume_style": loaded.resume_style,
         "sources.arbeitsagentur.queries": ["x"], "sources.arbeitsagentur.where": "",
         "sources.arbeitsagentur.umkreis": no_limit,
         "sources.arbeitsagentur.max_days_old": no_limit,

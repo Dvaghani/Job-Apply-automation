@@ -1,5 +1,7 @@
 import json
 import re
+import shutil
+from types import SimpleNamespace
 
 import pytest
 
@@ -747,3 +749,51 @@ def test_a_website_that_is_also_a_profile_is_printed_once():
 @pytest.mark.parametrize("basics", [{}, {"url": None, "profiles": None}, {"url": " "}])
 def test_no_website_prints_no_link(basics):
     assert resume.contact_links(basics) == []
+
+
+# -- styles ----------------------------------------------------------------------
+
+
+def test_the_modern_style_lays_out_the_candidates_own_resume(master):
+
+    from jobpipe import tailor
+    from jobpipe.resume import render_latex
+
+    tailored = tailor.complete_from_master(
+        master, tailor.Tailoring(roles=[], selected_skills=[]))
+    modern = render_latex(master, tailored, style="modern")
+    classic = render_latex(master, tailored, style="classic")
+    assert r"\usepackage[default]{lato}" in modern and "opensans" not in modern
+    assert r"\usepackage[default]{opensans}" in classic and "lato" not in classic
+    assert r"\resumeSection{\faBriefcase}{Work Experience}" in modern
+    assert r"\resumeSection" not in classic.split(r"\begin{document}")[1]
+    # Job title first, employer under it; the other way round in classic.
+    role = master.roles[0]
+    assert f"\\resumeEntry{{{role.position}" in modern
+    assert f"\\resumeEntry{{{role.name}" in classic
+    # An unknown style is the default one, never an error.
+    assert render_latex(master, tailored, style="nope") == render_latex(master, tailored, style="modern")
+
+def test_a_bullet_that_names_its_work_sets_the_name_in_bold():
+    from jobpipe.resume import _BULLET_LABEL, _labelled
+
+    say = str
+    assert _labelled("Test Editor: Built it.", say, _BULLET_LABEL) == r"\textbf{Test Editor:} Built it."
+    # A sentence that happens to hold a colon is left as it is.
+    sentence = "Built the parser for the team and then shipped it: in 2 weeks."
+    assert _labelled(sentence, say, _BULLET_LABEL) == sentence
+
+@pytest.mark.skipif(not shutil.which("pdflatex"), reason="needs TeX")
+@pytest.mark.parametrize("style", ["modern", "classic"])
+def test_every_style_compiles(tmp_path, master, style):
+
+    from jobpipe.resume import render_latex
+    from jobpipe.tailor import write_latex_pdf
+
+    tailored = SimpleNamespace(
+        summary="", selected_skills=[k for g in master.skills for k in g.get("keywords") or []],
+        roles=[], projects=[], selected_projects=[])
+    tex = tmp_path / "resume.tex"
+    tex.write_text(render_latex(master, tailored, style=style), encoding="utf-8")
+    pdf, pages = write_latex_pdf(tex)
+    assert pdf is not None and pages >= 1

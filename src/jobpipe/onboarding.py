@@ -456,6 +456,39 @@ def _profile_markdown(resume: dict) -> str:
 
 
 def _applicant_yaml(resume: dict) -> str:
+    return yaml.safe_dump(
+        {"fields": _applicant_fields(resume), "answers": {}, "fill_self_identification": False},
+        sort_keys=False, allow_unicode=True,
+    )
+
+
+def _refreshed_applicant(text: str, resume: dict) -> str:
+    """applicant.yaml with what comes from the resume taken from the new one.
+
+    Everything else in it (answers to form questions, fields typed in by
+    hand) stays, comments included. A detail the new resume lacks keeps its
+    old value: a resume without a phone number does not mean the phone is gone.
+    """
+    from io import StringIO
+
+    from ruamel.yaml import YAML
+
+    round_trip = YAML()
+    round_trip.preserve_quotes = True
+    data = round_trip.load(text) or {}
+    if not isinstance(data, dict):
+        raise OnboardingError("applicant.yaml is not a mapping; fix it by hand first.")
+    fields = data.get("fields")
+    if not isinstance(fields, dict):
+        fields = data["fields"] = {}
+    fields.update(_applicant_fields(resume))
+    out = StringIO()
+    round_trip.dump(data, out)
+    return out.getvalue()
+
+
+def _applicant_fields(resume: dict) -> dict:
+    """What a form asks for that the resume answers."""
     basics = resume.get("basics") or {}
     name = (basics.get("name") or "").strip()
     first, _, last = name.partition(" ")
@@ -482,11 +515,7 @@ def _applicant_yaml(resume: dict) -> str:
         "current_title": basics.get("label")
         or (work[0].get("position", "") if work else ""),
     }
-    fields = {k: v for k, v in fields.items() if v}
-    return yaml.safe_dump(
-        {"fields": fields, "answers": {}, "fill_self_identification": False},
-        sort_keys=False, allow_unicode=True,
-    )
+    return {k: v for k, v in fields.items() if v}
 
 
 def _atomic_write(
@@ -564,8 +593,18 @@ def save_resume(config, resume: dict) -> dict:
     _atomic_write(profile_path, _profile_markdown(resume))
     written.append(str(profile_path))
 
+    # A new upload refreshes what forms are filled with, too: an old phone
+    # number or job title would otherwise go on being typed into them.
     applicant_path = Path(config.applicant_path)
-    if not applicant_path.exists():
+    if applicant_path.exists():
+        before = applicant_path.read_text(encoding="utf-8")
+        after = _refreshed_applicant(before, resume)
+        if after != before:
+            backup = applicant_path.with_suffix(applicant_path.suffix + ".bak")
+            _atomic_write(backup, before, mode_from=applicant_path)
+            _atomic_write(applicant_path, after, mode_from=applicant_path)
+            written.append(str(applicant_path))
+    else:
         _atomic_write(applicant_path, _applicant_yaml(resume))
         written.append(str(applicant_path))
 

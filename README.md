@@ -498,12 +498,27 @@ AI is used. Your master stays as it is, the skills are kept if you tailor the
 job again, and a bullet that claims to have *used* one is flagged like any
 other invention.
 
-**Editing a tailored resume.** **Edit resume** opens its summary, skills and
-every line under your jobs and projects: change, reorder, remove or add lines,
-and **Save** makes resume.pdf again without AI. What you remove stays out, and
-`jobpipe rerender` keeps your edits; only tailoring the job again replaces them.
-Anything your profile does not back up is pointed out, not blocked. Names,
-dates, links and education are changed in your profile.
+**Editing a tailored resume.** **Edit resume** opens the title under your
+name, the summary, skills and every line under your jobs and projects: change,
+reorder, remove or add lines, and **Save** makes resume.pdf again without AI.
+Projects can be moved, removed, added back from your profile, or written there
+for this one resume. What you remove stays out, and `jobpipe rerender` keeps
+your edits; only tailoring the job again replaces them. Anything your profile
+does not back up is pointed out, not blocked. Names, contact details, dates and
+education are changed in your profile.
+
+**Resume styles.** *Lato with icons* (two-column contact details and skills, an
+icon and capitals for each heading, bold names on bullets that start with one)
+and *Open Sans, compact*. Settings → Resume style picks the one new resumes get;
+the Style menu on Edit resume switches one already made, without AI, and
+tailoring that job again keeps it. Resumes made before there was a choice stay
+in the compact style until switched.
+
+**Uploading a newer resume.** Everything tailored after it uses the new one:
+the German version is translated again when it is next needed, and the details
+forms are filled with (`applicant.yaml`) are refreshed, keeping your answers;
+the old file is kept as `applicant.yaml.bak`. Resumes already tailored keep their
+text. **Tailor again** on a job brings it up to date.
 
 **Tailoring.** Every generated resume carries your master in full. For each
 job you approved, Claude reorders your bullets so the ones that matter for

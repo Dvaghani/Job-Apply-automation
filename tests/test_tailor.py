@@ -545,7 +545,13 @@ def test_a_genuinely_different_bullet_is_still_restored(master):
     ]
 
 
-def test_a_resume_past_two_pages_is_rebuilt_tighter(tmp_path, master, monkeypatch):
+def resume_mod_styles():
+    from jobpipe.resume import STYLES
+    return STYLES
+
+
+@pytest.mark.parametrize("style", sorted(resume_mod_styles()))
+def test_a_resume_past_two_pages_is_rebuilt_tighter(tmp_path, master, monkeypatch, style):
     """Two pages, never three: each overflow rebuilds one density notch tighter."""
     from jobpipe import resume as resume_mod
 
@@ -553,7 +559,7 @@ def test_a_resume_past_two_pages_is_rebuilt_tighter(tmp_path, master, monkeypatc
 
     def fake_compile(tex):
         body = next(
-            level for level, preset in enumerate(resume_mod.DENSITY)
+            level for level, preset in enumerate(resume_mod.densities(style))
             if "{%s}{%s}" % (preset["BODY"], preset["LEADING"]) in tex.read_text()
         )
         seen.append(body)
@@ -562,7 +568,7 @@ def test_a_resume_past_two_pages_is_rebuilt_tighter(tmp_path, master, monkeypatc
         return pdf, 3 if body < 2 else 2
 
     monkeypatch.setattr(tailor, "write_latex_pdf", fake_compile)
-    tailor.write_outputs(tmp_path / "app", master, T(), row(), [])
+    tailor.write_outputs(tmp_path / "app", master, T(), row(), [], style=style)
     assert seen == [0, 1, 2]
     assert tailor.RESUME_PAGE_LIMIT == 2
 

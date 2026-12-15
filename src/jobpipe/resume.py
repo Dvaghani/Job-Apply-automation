@@ -416,7 +416,11 @@ def resolve_projects(resume: Resume, tailored) -> list[tuple[dict, list[str]]]:
     left out.
     """
     tailored_projects = list(getattr(tailored, "projects", None) or [])
-    if tailored_projects or getattr(tailored, "edited", False):
+    edited = getattr(tailored, "edited", False)
+    # Saved by the editor that lists the projects to print, even ones
+    # without a line under them.
+    chosen = edited and getattr(tailored, "projects_chosen", False)
+    if tailored_projects or edited:
         out = []
         printed = {item.project_index for item in tailored_projects}
         for item in tailored_projects:
@@ -424,9 +428,16 @@ def resolve_projects(resume: Resume, tailored) -> list[tuple[dict, list[str]]]:
             if not 0 <= index < len(resume.projects):
                 continue  # reported by verify
             bullets = [b.text for b in item.bullets]
-            if bullets:
+            if bullets or chosen:
                 out.append((resume.projects[index], bullets))
-        if out or getattr(tailored, "edited", False):
+        if chosen:
+            # Projects written in the editor, each where it was put.
+            for item in sorted(getattr(tailored, "own_projects", None) or [],
+                               key=lambda o: o.position):
+                out.insert(min(item.position, len(out)),
+                           (own_project(item), list(item.bullets)))
+            return out
+        if out or edited:
             # One without bullets has nothing to tailor, but still exists.
             return out + [
                 (p, []) for i, p in enumerate(resume.projects)
@@ -496,6 +507,24 @@ def resume_summary(resume: Resume, tailored) -> str:
     return written or str(resume.basics.get("summary") or "").strip()
 
 
+def resume_headline(resume: Resume, tailored=None) -> str:
+    """The line under the name: the one typed for this resume, else the profile's."""
+    typed = (getattr(tailored, "headline", "") or "").strip()
+    return typed or str(resume.basics.get("label") or "").strip()
+
+
+def own_project(item) -> dict:
+    """A project written in the editor, shaped like a master's project.
+
+    Its dates go in the description, where `project_facts` picks dates out
+    of a project uploaded before projects had fields for them.
+    """
+    return {
+        "name": item.name, "url": item.link,
+        "description": item.dates, "highlights": [], "own": True,
+    }
+
+
 def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
     """Render a tailored resume to Markdown.
 
@@ -513,8 +542,9 @@ def render_markdown(resume: Resume, tailored, language: str = "en") -> str:
         return undash(name, language, compounds=False)
 
     header: list[str] = [f"# {b.get('name', '')}"]
-    if b.get("label"):
-        header += ["", f"**{say(b['label'])}**"]
+    label = resume_headline(resume, tailored)
+    if label:
+        header += ["", f"**{say(label)}**"]
     contact = [b.get("email"), b.get("phone"), where(b.get("location"), language)]
     for profile in contact_links(b):
         url = profile["url"]
@@ -920,11 +950,11 @@ _LATEX_PREAMBLE = r"""%-------------------------
 %-------------------------
 \documentclass[a4paper,10pt]{article}
 
-\usepackage[a4paper,left=12mm,right=12mm,top=@TOP@,bottom=@BOTTOM@]{geometry}
+\usepackage[a4paper,left=@SIDE@,right=@SIDE@,top=@TOP@,bottom=@BOTTOM@]{geometry}
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
 \usepackage{textcomp}
-\usepackage[default]{opensans}
+@FONTPACKAGE@
 \usepackage[@BABEL@]{babel}
 \usepackage{xcolor}
 \usepackage{titlesec}
@@ -958,22 +988,7 @@ _LATEX_PREAMBLE = r"""%-------------------------
 \usepackage[expansion=false,protrusion=false,tracking=true]{microtype}
 \DisableLigatures[f]{encoding = *, family = *}
 
-\titleformat{\section}{\needspace{5\baselineskip}\fontsize{12pt}{15pt}\selectfont\bfseries}{}{0em}{\textls[30]}%
-  [\vspace{1pt}{\titlerule[0.8pt]}]
-\titlespacing*{\section}{0pt}{@SECBEFORE@}{@SECAFTER@}
-
-\setlist[itemize]{leftmargin=9pt, labelsep=4pt, topsep=@TOPSEP@, itemsep=@ITEMSEP@,
-  parsep=0pt, partopsep=0pt, label={\raisebox{-0.8pt}{\fontsize{14pt}{10pt}\selectfont\textbullet}}}
-
-%-------------------------
-% Custom commands
-% An entry heading: title and dates on one line, subtitle and place below.
-% Never strand a heading at the foot of a page, apart from what it heads.
-\newcommand{\resumeEntry}[4]{%
-  \needspace{4\baselineskip}%
-  \textbf{#1}\hfill #2\par\nopagebreak
-  \ifx\relax#3\relax\else\textit{#3}\hfill #4\par\nopagebreak\fi
-}
+@STYLEDEFS@
 \newcommand{\resumeEntryGap}{\vspace{@ENTRYGAP@}}
 \newcommand{\resumeGroupGap}{\vspace{@GROUPGAP@}}
 % The icon carries no text of its own: a parser reading the PDF would
@@ -986,24 +1001,118 @@ _LATEX_PREAMBLE = r"""%-------------------------
 \fontsize{@BODY@}{@LEADING@}\selectfont
 """
 
-# Spacing presets, loosest first. Level 0 is the FlowCV resume's own spacing;
-# each later level tightens line, bullet and section spacing a little, so a
-# resume that would spill onto a third page is rebuilt one notch tighter
-# instead.
+# What tells one resume style from another in the preamble: the font, and
+# how a section heading, an entry heading and a bullet are drawn.
+_ENTRY_DEF = r"""%-------------------------
+% Custom commands
+% An entry heading: title and dates on one line, subtitle and place below.
+% Never strand a heading at the foot of a page, apart from what it heads.
+\newcommand{\resumeEntry}[4]{%
+  \needspace{4\baselineskip}%
+  \textbf{#1}\hfill #2\par\nopagebreak
+  \ifx\relax#3\relax\else\textit{#3}\hfill #4\par\nopagebreak\fi
+}
+"""
+
+_CLASSIC_DEFS = r"""\titleformat{\section}{\needspace{5\baselineskip}\fontsize{12pt}{15pt}\selectfont\bfseries}{}{0em}{\textls[30]}%
+  [\vspace{1pt}{\titlerule[0.8pt]}]
+\titlespacing*{\section}{0pt}{@SECBEFORE@}{@SECAFTER@}
+
+\setlist[itemize]{leftmargin=9pt, labelsep=4pt, topsep=@TOPSEP@, itemsep=@ITEMSEP@,
+  parsep=0pt, partopsep=0pt, label={\raisebox{-0.8pt}{\fontsize{14pt}{10pt}\selectfont\textbullet}}}
+
+""" + _ENTRY_DEF
+
+_MODERN_DEFS = r"""% A section heading: an icon, the title in capitals, a thin rule under both.
+% The icon has no text of its own, so a parser reads the title alone.
+\newcommand{\resumeSection}[2]{%
+  \par\needspace{5\baselineskip}\vspace{@SECBEFORE@}%
+  {\fontsize{12pt}{15pt}\selectfont\bfseries
+   \makebox[21pt][l]{\BeginAccSupp{method=plain,ActualText={ }}#1\EndAccSupp{}}%
+   \MakeUppercase{#2}\par}%
+  \nopagebreak\vspace{2pt}\hrule height 0.6pt\nopagebreak\vspace{@SECAFTER@}%
+}
+
+\setlist[itemize]{leftmargin=11pt, labelsep=5pt, topsep=@TOPSEP@, itemsep=@ITEMSEP@,
+  parsep=0pt, partopsep=0pt, label={\textbullet}}
+
+% A contact detail in the two-column header: its icon, then the detail.
+\newcommand{\contactCell}[2]{\makebox[18pt][l]{\BeginAccSupp{method=plain,ActualText={ }}\fontsize{9.5pt}{9.5pt}\selectfont #1\EndAccSupp{}}#2}
+
+""" + _ENTRY_DEF
+
+# Each style: its name on the page, the preamble pieces, and its spacing
+# presets, loosest first. A resume that would spill onto a third page is
+# rebuilt one notch tighter instead.
+STYLES = {
+    "modern": "Lato with icons",
+    "classic": "Open Sans, compact",
+}
+DEFAULT_STYLE = "modern"
+
+
+def known_style(style) -> str:
+    """`style` if there is such a style, else the default."""
+    return style if style in STYLES else DEFAULT_STYLE
+
+
+# Level 0 of the classic style is the FlowCV resume's own spacing.
 DENSITY = [
     {"BODY": "10pt", "LEADING": "12.75pt", "ITEMSEP": "0pt", "TOPSEP": "0pt",
      "SECBEFORE": "15pt", "SECAFTER": "6pt", "ENTRYGAP": "6pt", "GROUPGAP": "4pt",
-     "ROWGAP": "8pt", "TOP": "14mm", "BOTTOM": "12mm"},
+     "ROWGAP": "8pt", "TOP": "14mm", "BOTTOM": "12mm", "SIDE": "12mm"},
     {"BODY": "10pt", "LEADING": "12.2pt", "ITEMSEP": "0pt", "TOPSEP": "0pt",
      "SECBEFORE": "12pt", "SECAFTER": "5pt", "ENTRYGAP": "5pt", "GROUPGAP": "3pt",
-     "ROWGAP": "6pt", "TOP": "13mm", "BOTTOM": "10mm"},
+     "ROWGAP": "6pt", "TOP": "13mm", "BOTTOM": "10mm", "SIDE": "12mm"},
     {"BODY": "9.5pt", "LEADING": "11.7pt", "ITEMSEP": "0pt", "TOPSEP": "0pt",
      "SECBEFORE": "10pt", "SECAFTER": "4pt", "ENTRYGAP": "4pt", "GROUPGAP": "2.5pt",
-     "ROWGAP": "5pt", "TOP": "12mm", "BOTTOM": "10mm"},
+     "ROWGAP": "5pt", "TOP": "12mm", "BOTTOM": "10mm", "SIDE": "12mm"},
     {"BODY": "9pt", "LEADING": "11pt", "ITEMSEP": "0pt", "TOPSEP": "0pt",
      "SECBEFORE": "8pt", "SECAFTER": "3.5pt", "ENTRYGAP": "3.5pt", "GROUPGAP": "2pt",
-     "ROWGAP": "4pt", "TOP": "12mm", "BOTTOM": "10mm"},
+     "ROWGAP": "4pt", "TOP": "12mm", "BOTTOM": "10mm", "SIDE": "12mm"},
 ]
+
+# Level 0 is the spacing of the candidate's own two-page Lato resume.
+MODERN_DENSITY = [
+    {"BODY": "10.5pt", "LEADING": "13.4pt", "ITEMSEP": "0pt", "TOPSEP": "1pt",
+     "SECBEFORE": "13pt", "SECAFTER": "7pt", "ENTRYGAP": "8pt", "GROUPGAP": "4pt",
+     "ROWGAP": "6pt", "TOP": "11mm", "BOTTOM": "12mm", "SIDE": "20mm"},
+    {"BODY": "10.5pt", "LEADING": "12.9pt", "ITEMSEP": "0pt", "TOPSEP": "0.5pt",
+     "SECBEFORE": "11pt", "SECAFTER": "6pt", "ENTRYGAP": "6pt", "GROUPGAP": "3pt",
+     "ROWGAP": "5pt", "TOP": "11mm", "BOTTOM": "11mm", "SIDE": "18mm"},
+    {"BODY": "10pt", "LEADING": "12.3pt", "ITEMSEP": "0pt", "TOPSEP": "0pt",
+     "SECBEFORE": "10pt", "SECAFTER": "5pt", "ENTRYGAP": "5pt", "GROUPGAP": "2.5pt",
+     "ROWGAP": "4pt", "TOP": "10mm", "BOTTOM": "10mm", "SIDE": "16mm"},
+    {"BODY": "9.5pt", "LEADING": "11.6pt", "ITEMSEP": "0pt", "TOPSEP": "0pt",
+     "SECBEFORE": "8pt", "SECAFTER": "4pt", "ENTRYGAP": "4pt", "GROUPGAP": "2pt",
+     "ROWGAP": "3pt", "TOP": "10mm", "BOTTOM": "10mm", "SIDE": "14mm"},
+]
+
+_STYLE_PREAMBLE = {
+    "classic": (r"\usepackage[default]{opensans}", _CLASSIC_DEFS, DENSITY),
+    "modern": (r"\usepackage[default]{lato}", _MODERN_DEFS, MODERN_DENSITY),
+}
+
+
+def densities(style: str = DEFAULT_STYLE) -> list[dict]:
+    """A style's spacing presets, loosest first."""
+    return _STYLE_PREAMBLE[known_style(style)][2]
+
+# Each section's icon in the modern style (fontawesome5).
+_SECTION_ICONS = {
+    "summary": r"\faIdCard", "skills": r"\faBrain", "experience": r"\faBriefcase",
+    "projects": r"\faFolderOpen[regular]", "education": r"\faGraduationCap",
+    "languages": r"\faLanguage", "interests": r"\faGuitar",
+    "certificates": r"\faCertificate", "awards": r"\faAward",
+    "publications": r"\faBook", "volunteer": r"\faHandsHelping",
+}
+
+# The modern style's own headings, where they differ from the shared ones.
+_MODERN_HEADINGS = {
+    "en": {"summary": "Professional Summary", "skills": "Core Skills",
+           "experience": "Work Experience"},
+    "de": {"skills": "Kernkompetenzen"},
+}
 
 
 # babel's language name, not the config's two-letter code.
@@ -1033,40 +1142,74 @@ _PHOTO_SIZE = "97.5pt"
 _PHOTO_GAP = "14pt"
 
 
-def _profile_link(profile: dict) -> str:
-    """The profile URL behind its network's icon, linked."""
+def _profile_link(profile: dict) -> tuple[str, str]:
+    """The profile's icon, and its URL linked."""
     url = profile["url"]
     icon = _PROFILE_ICONS.get(profile["network"].lower(), r"\faLink")
     shown = latex_escape(_display_url(url))
-    return f"\\contactItem{{{icon}}}{{\\href{{{latex_escape(url)}}}{{{shown}}}}}"
+    return icon, f"\\href{{{latex_escape(url)}}}{{{shown}}}"
 
 
-def _latex_header(resume: Resume, language: str = "en") -> list[str]:
-    """Name and contact details on the left, the headshot on the right."""
+def _contact_details(resume: Resume, language: str) -> list[tuple[str, str]]:
+    """(icon, LaTeX) for each contact detail, in the order they are shown."""
     b = resume.basics
     contact = []
     if b.get("email"):
         email = latex_escape(b["email"])
-        contact.append(f"\\contactItem{{\\faEnvelope}}{{\\href{{mailto:{email}}}{{{email}}}}}")
+        contact.append((r"\faEnvelope", f"\\href{{mailto:{email}}}{{{email}}}"))
     if b.get("phone"):
-        contact.append(f"\\contactItem{{\\faPhone}}{{{latex_escape(b['phone'])}}}")
+        contact.append((r"\faPhone", latex_escape(b["phone"])))
     place = where(b.get("location"), language)
     if place:
-        contact.append(f"\\contactItem{{\\faMapMarker*}}{{{latex_escape(place)}}}")
-    contact += [_profile_link(link) for link in contact_links(b)]
+        contact.append((r"\faMapMarker*", latex_escape(place)))
+    return contact + [_profile_link(link) for link in contact_links(b)]
 
-    left = [
-        r"\raggedright",
-        r"{\fontsize{21pt}{26pt}\selectfont\bfseries\textls[15]{"
-        f"{latex_escape(b.get('name', ''))}}}}}\\par\\vspace{{5pt}}",
-    ]
-    if b.get("label"):
-        label = undash(b["label"], language, hyphenated_names(resume))
-        left.append(f"{{\\fontsize{{11pt}}{{14pt}}\\selectfont {latex_escape(label)}\\par}}\\vspace{{2pt}}")
-    if contact:
-        left.append(
-            "{\\fontsize{10pt}{21.6pt}\\selectfont " + "\n".join(contact) + "\\par}"
-        )
+
+def _latex_header(
+    resume: Resume, language: str = "en", tailored=None, style: str = "classic",
+) -> list[str]:
+    """Name, the line under it and contact details; the headshot on the right."""
+    b = resume.basics
+    contact = _contact_details(resume, language)
+    label = undash(resume_headline(resume, tailored), language, hyphenated_names(resume))
+    name = latex_escape(b.get("name", ""))
+
+    if style == "modern":
+        left = [
+            r"\raggedright",
+            r"{\fontsize{26pt}{31pt}\selectfont\bfseries " f"{name}" r"\par}\vspace{1pt}",
+        ]
+        if label:
+            left.append(
+                f"{{\\fontsize{{12pt}}{{15pt}}\\selectfont\\itshape {latex_escape(label)}\\par}}"
+                r"\vspace{5pt}")
+        if contact:
+            # Two to a row, read across: a parser takes each row as a line.
+            cells = [f"\\contactCell{{{icon}}}{{{text}}}" for icon, text in contact]
+            rows = [
+                " & ".join(cells[i:i + 2] + ([""] if i + 1 == len(cells) else []))
+                for i in range(0, len(cells), 2)
+            ]
+            left += [
+                r"{\fontsize{10pt}{15.5pt}\selectfont",
+                r"\begin{tabular}{@{}p{0.52\linewidth}@{}p{0.48\linewidth}@{}}",
+                " \\\\\n".join(rows) + r" \\",
+                r"\end{tabular}\par}",
+            ]
+    else:
+        left = [
+            r"\raggedright",
+            r"{\fontsize{21pt}{26pt}\selectfont\bfseries\textls[15]{"
+            f"{name}}}}}\\par\\vspace{{5pt}}",
+        ]
+        if label:
+            left.append(f"{{\\fontsize{{11pt}}{{14pt}}\\selectfont {latex_escape(label)}\\par}}\\vspace{{2pt}}")
+        if contact:
+            left.append(
+                "{\\fontsize{10pt}{21.6pt}\\selectfont "
+                + "\n".join(f"\\contactItem{{{icon}}}{{{text}}}" for icon, text in contact)
+                + "\\par}"
+            )
 
     lines = [r"%----------HEADING----------"]
     photo = resume.photo_file
@@ -1092,7 +1235,9 @@ def _latex_header(resume: Resume, language: str = "en") -> list[str]:
     ]
 
 
-def _latex_skills(resume: Resume, tailored, heading: str, row_gap: str, say) -> list[str]:
+def _latex_skills(
+    resume: Resume, tailored, heading: str, row_gap: str, say, style: str = "classic",
+) -> list[str]:
     """Skills, kept in the master's groups but filtered to the selection.
 
     The tailoring returns one flat, relevance-ordered list. Printing it flat
@@ -1132,19 +1277,38 @@ def _latex_skills(resume: Resume, tailored, heading: str, row_gap: str, say) -> 
     if leftover:
         rows.append(("", leftover))
 
-    lines = [
-        r"\begin{lrbox}{\resumeKeepBox}\begin{minipage}{\textwidth}\raggedright",
-    ]
-    for n, (name, keywords) in enumerate(rows):
-        if n:
-            lines.append(f"\\vspace{{{row_gap}}}")
-        if name:
-            lines.append(f"\\textbf{{{say(name)}}}\\par")
-        lines.append(" • ".join(say(k) for k in keywords) + r"\par")
+    def column(chunk, joiner: str) -> list[str]:
+        out = []
+        for n, (name, keywords) in enumerate(chunk):
+            if n:
+                out.append(f"\\vspace{{{row_gap}}}")
+            if name:
+                out.append(f"\\textbf{{{say(name)}}}\\par")
+            out.append(joiner.join(say(k) for k in keywords) + r"\par")
+        return out
+
+    if style == "modern":
+        # Two columns, filled down the left first, as the candidate's own
+        # resume sets them.
+        half = (len(rows) + 1) // 2
+        lines = [
+            r"\begin{lrbox}{\resumeKeepBox}\begin{minipage}{\textwidth}",
+            r"\begin{minipage}[t]{0.49\textwidth}\raggedright",
+            *column(rows[:half], ", "),
+            r"\end{minipage}\hfill",
+            r"\begin{minipage}[t]{0.49\textwidth}\raggedright",
+            *column(rows[half:], ", "),
+            r"\end{minipage}",
+        ]
+    else:
+        lines = [
+            r"\begin{lrbox}{\resumeKeepBox}\begin{minipage}{\textwidth}\raggedright",
+            *column(rows, " • "),
+        ]
     lines += [
         r"\end{minipage}\end{lrbox}",
         r"\needspace{\dimexpr\ht\resumeKeepBox+\dp\resumeKeepBox+40pt\relax}",
-        f"\\section{{{latex_escape(heading)}}}",
+        heading,
         r"\usebox{\resumeKeepBox}\par",
         "",
     ]
@@ -1155,9 +1319,16 @@ def _latex_skills(resume: Resume, tailored, heading: str, row_gap: str, say) -> 
 _LABEL = re.compile(r"^([^:.]{1,30}):\s+")
 
 
-def _labelled(text: str, say) -> str:
+# "LLM-Powered Test Assertions: Integrated …" — a bullet that names its
+# piece of work first. The modern style sets the name in bold.
+# At most six words, so a sentence that merely has a colon in it is left alone.
+_BULLET_LABEL = re.compile(
+    r"^(?=(?:[^\s:.]+[ ]){0,5}[^\s:.]+:\s)([^:.\d][^:.]{1,48}):\s+(?=\S)")
+
+
+def _labelled(text: str, say, pattern=_LABEL) -> str:
     """Escape a line, setting a leading "Label:" in bold."""
-    match = _LABEL.match(text or "")
+    match = pattern.match(text or "")
     if not match:
         return say(text)
     return f"\\textbf{{{say(match.group(1))}:}} {say(text[match.end():])}"
@@ -1184,14 +1355,18 @@ def render_latex(
     job_title: str = "",
     language: str = "en",
     density: int = 0,
+    style: str = "classic",
 ) -> str:
     """Render a tailored resume to a standalone LaTeX document.
 
     Like `render_markdown`, only the bullets the tailoring selected are
     emitted; education and languages are copied from the master. Sections
-    come in SECTION_ORDER.
+    come in SECTION_ORDER. `style` is one of STYLES: the words are the same
+    in every style, only the layout differs.
     """
-    h = headings(language)
+    style = known_style(style)
+    modern = style == "modern"
+    h = {**headings(language), **(_MODERN_HEADINGS.get(language, {}) if modern else {})}
     names = hyphenated_names(resume)
 
     def say(text, join: str = ", ") -> str:
@@ -1200,20 +1375,32 @@ def render_latex(
     def proper(name) -> str:
         return latex_escape(undash(name, language, compounds=False))
 
-    preset = DENSITY[max(0, min(density, len(DENSITY) - 1))]
+    def bullet(text) -> str:
+        return _labelled(text, say, _BULLET_LABEL) if modern else say(text)
+
+    font, defs, ladder = _STYLE_PREAMBLE[style]
+    preset = ladder[max(0, min(density, len(ladder) - 1))]
     values = {
         "BABEL": _BABEL.get(language, _BABEL["en"]),
         "PDFTITLE": latex_escape(f"{resume.name}, {h['document']}"),
         "PDFAUTHOR": latex_escape(resume.name),
         "PDFLANG": language if language in _BABEL else "en",
+        "FONTPACKAGE": font,
         **preset,
     }
-    preamble = re.sub(
-        r"@([A-Z]+)@", lambda m: values.get(m.group(1), m.group(0)), _LATEX_PREAMBLE)
-    header = _latex_header(resume, language)
+
+    def fill(text: str) -> str:
+        return re.sub(r"@([A-Z]+)@", lambda m: values.get(m.group(1), m.group(0)), text)
+
+    # The style's definitions carry spacing placeholders of their own.
+    preamble = fill(_LATEX_PREAMBLE.replace("@STYLEDEFS@", defs))
+    header = _latex_header(resume, language, tailored, style)
     parts: dict[str, list[str]] = {name: [] for name in SECTION_ORDER}
 
     def section(name: str) -> str:
+        if modern:
+            icon = _SECTION_ICONS.get(name, r"\faCircle")
+            return f"\\resumeSection{{{icon}}}{{{latex_escape(h[name])}}}"
         return f"\\section{{{latex_escape(h[name])}}}"
 
     summary = resume_summary(resume, tailored)
@@ -1223,11 +1410,18 @@ def render_latex(
     lines = parts["experience"]
     for n, (role, chosen) in enumerate(roles_to_print(resume, tailored)):
         lines.append(r"\resumeEntryGap" if n else section("experience"))
-        lines.append(
-            f"\\resumeEntry{{{proper(role.name)}}}"
-            f"{{{latex_escape(role_dates(role, language))}}}"
-            f"{{{say(role.position)}}}{{{proper(role.location)}}}"
-        )
+        dates = latex_escape(role_dates(role, language))
+        if modern:
+            # The job title first, the employer under it.
+            lines.append(
+                f"\\resumeEntry{{{say(role.position)}}}{{{dates}}}"
+                f"{{{proper(role.name)}}}{{{proper(role.location)}}}"
+            )
+        else:
+            lines.append(
+                f"\\resumeEntry{{{proper(role.name)}}}{{{dates}}}"
+                f"{{{say(role.position)}}}{{{proper(role.location)}}}"
+            )
         if role.summary:
             lines.append(f"{say(role.summary)}\\par")
         for g, (name, bullets) in enumerate(role_bullet_groups(role, chosen)):
@@ -1235,7 +1429,7 @@ def render_latex(
                 lines.append(r"\resumeGroupGap")
             if name and bullets:
                 lines.append(f"\\textit{{{say(name)}}}\\par\\nopagebreak")
-            lines += _latex_bullets([say(bullet.text) for bullet in bullets])
+            lines += _latex_bullets([bullet(b.text) for b in bullets])
         lines.append("")
 
     lines = parts["education"]
@@ -1248,25 +1442,34 @@ def render_latex(
             f"{{{proper(edu.get('institution'))}}}"
             f"{{{proper(where(edu.get('location'), language))}}}"
         )
-        lines += [f"{_labelled(note, say)}\\par" for note in education_notes(edu, h)]
         # The thesis lives in the education summary. On a perception or
         # ADAS posting it is often the most relevant line on the page.
+        notes = [_labelled(note, say) for note in education_notes(edu, h)]
         if edu.get("summary"):
-            lines.append(f"{_labelled(edu['summary'], say)}\\par")
-        lines += _latex_bullets([say(item) for item in edu.get("highlights") or []])
+            notes.append(_labelled(edu["summary"], say))
+        highlights = [say(item) for item in edu.get("highlights") or []]
+        if modern:
+            # Every line under a degree as a bullet, as the candidate sets them.
+            lines += _latex_bullets(notes + highlights)
+        else:
+            lines += [f"{note}\\par" for note in notes]
+            lines += _latex_bullets(highlights)
         lines.append("")
 
-    parts["skills"] += _latex_skills(resume, tailored, h["skills"], preset["ROWGAP"], say)
+    parts["skills"] += _latex_skills(
+        resume, tailored, section("skills"), preset["ROWGAP"], say, style)
 
     # One running line, not columns: text set side by side is read across by
     # some parsers and down by others, which pairs a language with the wrong
     # level.
     spoken = [
-        f"\\textbf{{{say(name)}}}" + (f": {say(level)}" if level else "")
+        (f"\\textbf{{{say(name)}:}} {say(level)}" if modern else
+         f"\\textbf{{{say(name)}}}: {say(level)}") if level else f"\\textbf{{{say(name)}}}"
         for name, level in spoken_languages(resume)
     ]
     if spoken:
-        parts["languages"] += [section("languages"), " • ".join(spoken) + r"\par", ""]
+        joiner = r"\hspace{4em}" if modern else " • "
+        parts["languages"] += [section("languages"), joiner.join(spoken) + r"\par", ""]
 
     lines = parts["projects"]
     for n, (project, bullets) in enumerate(resolve_projects(resume, tailored)):
@@ -1281,16 +1484,17 @@ def render_latex(
             lines.append(f"\\textit{{{say(blurb)}}}\\par\\nopagebreak")
         # On a line of their own and every one of them clickable.
         if links:
-            lines.append(" • ".join(_href(url) for url in links) + r"\par\nopagebreak")
+            joiner = " | " if modern else " • "
+            lines.append(joiner.join(_href(url) for url in links) + r"\par\nopagebreak")
         # The tech stack, straight from the master: what the project was
         # built with, set apart so a skim picks it up.
         stack = [str(k) for k in project.get("keywords") or [] if k]
         if stack:
             lines.append(f"\\textit{{{say(', '.join(stack))}}}\\par\\nopagebreak")
-        if len(bullets) == 1:
+        if len(bullets) == 1 and not modern:
             lines.append(f"{say(bullets[0])}\\par")
         else:
-            lines += _latex_bullets([say(item) for item in bullets])
+            lines += _latex_bullets([bullet(item) for item in bullets])
         lines.append("")
 
     for name in LISTED_SECTIONS:
@@ -1304,8 +1508,9 @@ def render_latex(
 
     interests = resume_interests(resume)
     if interests:
+        joiner = ", " if modern else " • "
         parts["interests"] += [
-            section("interests"), " • ".join(say(name) for name in interests) + r"\par", ""]
+            section("interests"), joiner.join(say(name) for name in interests) + r"\par", ""]
 
     body = [line for name in SECTION_ORDER for line in parts[name]]
     return "\n".join([preamble, "\n".join(header + body), "\n\\end{document}\n"])

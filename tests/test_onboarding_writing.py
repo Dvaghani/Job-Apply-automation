@@ -117,6 +117,35 @@ def test_parse_and_save_sets_up_everything(config):
     assert (config.resume_path + ".bak")
 
 
+def test_a_new_upload_refreshes_what_forms_are_filled_with(config):
+    from pathlib import Path
+
+    import yaml
+
+    onboarding.save_resume(config, json.loads(json.dumps(RESUME)))
+    applicant = Path(config.applicant_path)
+    # Answers and a comment typed in by hand since the first upload.
+    applicant.write_text(
+        applicant.read_text() + "# my note\nwork_permit: yes\n", encoding="utf-8")
+    data = yaml.safe_load(applicant.read_text())
+    data_answers = {"answers": {"Notice period?": "1 month"}}
+    text = applicant.read_text().replace("answers: {}", "answers:\n  Notice period?: 1 month")
+    applicant.write_text(text, encoding="utf-8")
+
+    newer = json.loads(json.dumps(RESUME))
+    newer["basics"].update(phone="+49 1 2345", label="Robotics Engineer")
+    del newer["basics"]["email"]
+    onboarding.save_resume(config, newer)
+
+    fields = yaml.safe_load(applicant.read_text())["fields"]
+    assert fields["phone"] == "+49 1 2345" and fields["current_title"] == "Robotics Engineer"
+    assert fields["email"] == data["fields"]["email"]  # not in the new one: kept
+    after = applicant.read_text()
+    assert "# my note" in after and "work_permit: yes" in after
+    assert yaml.safe_load(after)["answers"] == data_answers["answers"]
+    assert "+1 555 0100" in Path(config.applicant_path + ".bak").read_text()
+
+
 def test_json_resume_needs_no_model():
     resume = onboarding.parse_resume_text(
         FakeBackend(), json.dumps(RESUME))

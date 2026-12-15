@@ -16,6 +16,8 @@ resume.json
 # Per-language masters: resume.de.json and friends.
 resume.*.json
 applicant.yaml
+# Kept by a new upload before it refreshes applicant.yaml.
+applicant.yaml.bak
 # Headshot for the resume header.
 photo.jpg
 photo.jpeg

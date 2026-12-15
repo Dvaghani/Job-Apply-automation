@@ -116,6 +116,8 @@ class Config:
     profile_path: str = str(DEFAULT_PROFILE_PATH)
     resume_path: str = "resume.json"
     language: str = "en"
+    # The layout of a newly tailored resume: a key of resume.STYLES.
+    resume_style: str = "modern"
     resume_paths: dict = field(default_factory=dict)
     applicant_path: str = "applicant.yaml"
     # Facts for the cover letter that a resume cannot hold: availability,
@@ -291,6 +293,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         cover_brief_path=data.get("cover_brief_path") or "cover_letter_brief.md",
         resume_path=data.get("resume_path") or "resume.json",
         language=(data.get("language") or "en").lower(),
+        resume_style=str(data.get("resume_style") or "modern"),
         resume_paths=data.get("resume_paths") or {},
         applicant_path=data.get("applicant_path") or "applicant.yaml",
         output_dir=data.get("output_dir") or "applications",

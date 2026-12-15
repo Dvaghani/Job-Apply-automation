@@ -45,6 +45,7 @@ import yaml
 from ruamel.yaml import YAML
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
+from .resume import DEFAULT_STYLE, STYLES
 from .config import (
     DEFAULT_AGY_MODEL,
     DEFAULT_BACKEND,
@@ -145,6 +146,15 @@ SETTINGS: list[Setting] = [
         "Jobs below this are scored but kept out of the review queue. "
         "They are not rejected — they wait in the Below tab.",
         minimum=0, maximum=100, default="60",
+    ),
+
+    # -- how a tailored resume looks -------------------------------------
+    Setting(
+        ("resume_style",), "Resume style", "choice", "Resume",
+        "The layout of every resume tailored from now on. A resume already "
+        "made can be switched on its Edit resume page, without AI.",
+        choices=tuple(STYLES.items()),
+        default=DEFAULT_STYLE,
     ),
 
     # -- a switch per source ---------------------------------------------
@@ -346,7 +356,7 @@ SOURCES: list[Source] = [
            "with (Apify) or your own MCP server."),
 ]
 
-GROUP_ORDER = ["Model", "Review", *(s.group for s in SOURCES), "Filters"]
+GROUP_ORDER = ["Model", "Review", "Resume", *(s.group for s in SOURCES), "Filters"]
 
 
 class SettingsError(RuntimeError):

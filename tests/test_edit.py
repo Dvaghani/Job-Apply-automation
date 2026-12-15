@@ -156,6 +156,79 @@ def test_every_project_and_the_summary_can_be_left_out(job):
     assert "Tutor" not in text and "Parser" not in text and "Master summary" not in text
 
 
+def test_the_title_under_the_name_can_be_changed_for_one_job(job):
+    job.client.post(f"/api/resume/{job.fp}/save", json=form(headline="Robotics Engineer"))
+    assert "Robotics Engineer" in job.tex() and "Robotics Engineer" not in job.tex("en")
+    assert "Robotics Engineer" in job.client.get(f"/resume/{job.fp}").get_data(as_text=True)
+    # Cleared, it follows the profile again.
+    job.client.post(f"/api/resume/{job.fp}/save", json=form(headline=""))
+    assert "Robotics Engineer" not in job.tex()
+
+
+def test_projects_are_reordered_removed_and_written_in_the_editor(job):
+    own = {"name": "Line Follower", "dates": "2024", "link": "github.com/ada/robot",
+           "bullets": [{"source": -1, "text": "Raced 7 robots."}]}
+    reply = job.client.post(f"/api/resume/{job.fp}/save", json=form(projects=[
+        own, {"index": 1, "bullets": []}])).get_json()
+    assert reply["ok"]
+    text = job.tex()
+    # The written one first, then Parser by its name alone; Tutor is out.
+    assert text.index("Line Follower") < text.index("Parser")
+    assert "Tutor" not in text and "Reads logs" not in text
+    assert "github.com/ada/robot" in text and "2024" in text
+    assert [c for c in reply["check"] if "Line Follower" in c and "7" in c]
+    # The page shows them in that order, and offers Tutor to add back.
+    sheet = edit_sheet(job)
+    assert [p["title"] for p in sheet["projects"]] == ["Line Follower", "Parser"]
+    assert sheet["projects"][0]["own"] and sheet["projects"][0]["link"] == "github.com/ada/robot"
+    assert [p["title"] for p in sheet["spare_projects"]] == ["Tutor"]
+    # And it all survives a rebuild.
+    edited = job.tex()
+    tailor.rerender(job.config, job.conn, [job.fp])
+    assert job.tex() == edited
+
+
+@pytest.mark.parametrize("project", [
+    {"name": "", "bullets": []}, {"name": "X", "link": "javascript:alert(1)", "bullets": []},
+    {"name": "X" * 301, "bullets": []}])
+def test_a_written_project_needs_a_name_and_a_real_link(job, project):
+    before = job.tex()
+    reply = job.client.post(f"/api/resume/{job.fp}/save", json=form(projects=[project]))
+    assert reply.status_code == 400 and job.tex() == before
+
+
+def edit_sheet(job):
+    from jobpipe import edit
+    states = {lang: t for t, lang in tailor.load_states(job.directory)}
+    return edit.to_form(job.config, db.get(job.conn, job.fp), states["de"], "de")
+
+
+def test_a_resume_made_before_styles_stays_classic_until_switched(job):
+    state = job.directory / ".work" / "tailoring.de.json"
+    data = json.loads(state.read_text())
+    del data["style"]
+    state.write_text(json.dumps(data))
+    assert tailor.saved_style(job.directory, "de", "modern") == "classic"
+    job.client.post(f"/api/skills/{job.fp}", json={"skills": ["Docker"]})
+    assert "opensans" in (job.directory / ".work" / "resume.de.tex").read_text()
+    assert tailor.saved_style(job.directory, "de") == "classic"
+
+
+def test_the_style_is_changed_without_the_model_and_kept(job):
+    reply = job.client.post(f"/api/resume/{job.fp}/style", json={"style": "classic"})
+    assert reply.get_json()["ok"]
+    for language in ("en", "de"):
+        assert r"\usepackage[default]{opensans}" in (
+            job.directory / ".work" / f"resume{'.de' if language == 'de' else ''}.tex").read_text()
+        assert tailor.saved_style(job.directory, language) == "classic"
+    # Adding a skill rebuilds in the style picked.
+    job.client.post(f"/api/skills/{job.fp}", json={"skills": ["Docker"]})
+    assert tailor.saved_style(job.directory, "de") == "classic"
+    assert job.client.post(f"/api/resume/{job.fp}/style", json={"style": "fancy"}).status_code == 400
+    page = job.client.get(f"/resume/{job.fp}").get_data(as_text=True)
+    assert '<option value="classic" selected>' in page
+
+
 @pytest.mark.parametrize("change", [
     {"roles": []}, {"roles": [{"index": 9, "bullets": []}]}, {"language": "fr"},
     {"roles": [{"index": 0, "bullets": [{"source": 7, "text": "x"}]}]},
@@ -293,8 +366,9 @@ def test_the_editor_changes_the_resume(job, page):
     acme.locator('[data-do="up"]').nth(1).click()
     acme.locator('[data-do="add"]').click()
     acme.locator("textarea").last.fill("A new line.")
-    page.locator('#projects .entry:has-text("Parser") [data-do="remove"]').click()
-    assert page.locator("#projects .gone:visible").count() == 1
+    page.locator('#projects .entry:has-text("Parser") [data-do="project-remove"]').click()
+    assert page.locator('#projects .entry:has-text("Parser")').count() == 0
+    assert "Parser" in page.inner_text("#spare")
     page.locator('#skills input[value="C++"]').uncheck()
     page.fill("#own", "CI/CD (GitHub Actions, GitLab CI), Docker")
     page.click("#save")
@@ -302,7 +376,7 @@ def test_the_editor_changes_the_resume(job, page):
     text = job.tex()
     assert text.index("C++ tools.") < text.index("Saved 30") < text.index("A new line.")
     assert "Written by me." in text and "Parser" not in text
-    assert "CI/CD (GitHub Actions, GitLab CI) • Docker" in text
+    assert "CI/CD (GitHub Actions, GitLab CI), Docker" in text
     page.goto(f"/resume/{job.fp}")
     assert page.input_value("#summary") == "Written by me."
     assert page.locator('#skills input[value="Docker"]').is_checked()

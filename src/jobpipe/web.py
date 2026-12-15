@@ -41,7 +41,7 @@ from .models import (
     manual_job,
     unsolicited_job,
 )
-from .resume import ResumeError
+from .resume import STYLES, ResumeError
 
 # Generous for any real posting; a limit so a stray paste of a whole web
 # page (or something worse) doesn't land in the database and the prompt.
@@ -545,6 +545,9 @@ def create_app(
                 return jsonify(error=str(exc), field=exc.key), 400
             values = settings_mod.read(config.path)
             status = settings_mod.source_status(config.path)
+        # The one setting this server acts on itself: the next tailoring
+        # runs in a process of its own, a rebuild here.
+        config.resume_style = str(values.get("resume_style") or config.resume_style)
         return jsonify(
             ok=True,
             changed=changed,
@@ -939,7 +942,24 @@ def create_app(
             "resume.html", page="dashboard", job=_job_json(row), sheet=sheet,
             problem=problem, language=language, made=sorted(made),
             has_pdf=language == shown and _has_pdf(row),
+            styles=STYLES, style=tailor.saved_style(
+                directory, language, tailor.default_style(config)) if made else "",
         )
+
+    @app.post("/api/resume/<fingerprint>/style")
+    @_one_at_a_time(documents)
+    def api_resume_style(fingerprint):
+        """Lay a tailored resume out in another style. No model is asked."""
+        row = db.get(conn(), fingerprint)
+        if row is None or not row["output_dir"]:
+            return jsonify(error="this job has no tailored resume yet"), 404
+        body = request.get_json(silent=True) or {}
+        try:
+            _not_while_tailoring()
+            tailor.change_style(config, row, str(body.get("style") or ""))
+        except (ValueError, ConfigError, ResumeError) as exc:
+            return jsonify(error=str(exc)), 400
+        return jsonify(ok=True, pdf=_has_pdf(row))
 
     @app.post("/api/resume/<fingerprint>/save")
     @_one_at_a_time(documents)
