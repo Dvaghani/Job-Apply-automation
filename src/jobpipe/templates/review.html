@@ -3,10 +3,12 @@
 {% block title %}jobpipe — review queue{% endblock %}
 {% block heading %}Review queue{% endblock %}
 {% block subtitle %}
-  {{ stats.new }} unscored &middot; {{ stats.to_review }} awaiting review &middot;
-  {{ stats.below }} below {{ min_score }} &middot;
-  {{ stats.approved }} approved &middot; {{ stats.applied }} applied &middot;
-  {{ stats.rejected }} rejected
+  <span data-n="new">{{ stats.new }}</span> unscored &middot;
+  <span data-n="to_review">{{ stats.to_review }}</span> awaiting review &middot;
+  <span data-n="below">{{ stats.below }}</span> below {{ min_score }} &middot;
+  <span data-n="approved">{{ stats.approved }}</span> approved &middot;
+  <span data-n="applied">{{ stats.applied }}</span> applied &middot;
+  <span data-n="rejected">{{ stats.rejected }}</span> rejected
 {% endblock %}
 
 {% block style %}
@@ -115,4 +117,53 @@
       {% endif %}
     </div>
   {% endfor %}
+{% endblock %}
+
+{% block script %}
+<script>
+// Decide in place: the card goes, the page stays where it was. A reload
+// would land at the top whenever there is no next job to jump to.
+(function () {
+  var clicked = null;
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest("form.acts button[name=action]");
+    if (b) { clicked = b; }
+  });
+  document.addEventListener("submit", function (e) {
+    var form = e.target.closest("form.acts");
+    if (!form || !clicked || clicked.form !== form) { return; }
+    e.preventDefault();
+    var button = clicked, card = form.closest(".card");
+    clicked = null;
+    form.querySelectorAll("button").forEach(function (x) { x.disabled = true; });
+    var fp = card.id.replace(/^job-/, "");
+    fetch("/api/decide/" + encodeURIComponent(fp), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: button.value })
+    }).then(function (r) {
+      return r.json().then(function (d) {
+        if (!r.ok) { throw new Error(d.error || ("HTTP " + r.status)); }
+        return d;
+      });
+    }).then(function (d) {
+      card.remove();
+      Object.keys(d.stats || {}).forEach(function (k) {
+        document.querySelectorAll('[data-n="' + k + '"]').forEach(function (el) {
+          el.textContent = d.stats[k];
+        });
+      });
+      if (!document.querySelector(".card")) {
+        var empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "Nothing here.";
+        document.querySelector(".filters").after(empty);
+      }
+    }).catch(function (err) {
+      form.querySelectorAll("button").forEach(function (x) { x.disabled = false; });
+      alert("Not saved: " + err.message);
+    });
+  });
+})();
+</script>
 {% endblock %}

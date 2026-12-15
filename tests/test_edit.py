@@ -390,3 +390,28 @@ def test_job_links_do_not_tell_the_site_they_came_from_this_dashboard(job, page)
     page.goto("/")
     link = page.locator('#approved a[href="https://x.example/1"]')
     assert link.get_attribute("rel") == "noopener noreferrer"
+
+
+def test_approving_the_last_unscored_job_keeps_the_page_where_it_was(job, page):
+    for n in range(2, 32):
+        db.upsert_job(job.conn, Job(source="m", source_id=str(n), company=f"Co{n}",
+                                    title=f"Role {n}", url=f"https://x.example/{n}"))
+    job.conn.commit()
+    page.set_viewport_size({"width": 1000, "height": 600})
+    page.goto("/review?status=new")
+    cards = page.locator(".card")
+    assert cards.count() == 30
+    last = cards.last
+    last.scroll_into_view_if_needed()
+    before = page.evaluate("scrollY")
+    assert before > 0
+    fp = last.get_attribute("id").removeprefix("job-")
+    page.evaluate("window.marker = 1")  # gone if the page reloads
+    last.get_by_role("button", name="Move to approved").click()
+    page.wait_for_function(f"!document.getElementById('job-{fp}')")
+    assert page.evaluate("window.marker") == 1
+    assert cards.count() == 29
+    assert page.evaluate("scrollY") > 0
+    assert page.locator('[data-n="new"]').inner_text() == "29"
+    assert page.locator('[data-n="approved"]').inner_text() == "2"
+    assert db.get(job.conn, fp)["status"] == "approved"
