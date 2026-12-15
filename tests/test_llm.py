@@ -110,6 +110,25 @@ def test_cli_surfaces_a_nonzero_exit(monkeypatch):
         backend.complete("s", "p", Shape)
 
 
+def test_a_failed_run_shows_the_envelope_reason_not_its_counters(monkeypatch):
+    # What an expired sign-in really prints: the reason comes after a long
+    # run of usage counters, so the first 300 characters never reach it.
+    backend = cli(monkeypatch)
+    envelope = json.dumps({
+        "duration_api_ms": 0,
+        "usage": {"input_tokens": 0, "output_tokens": 0, "padding": "x" * 600},
+        "is_error": True,
+        "result": "Failed to authenticate: OAuth session expired and could not be refreshed",
+    })
+    monkeypatch.setattr(llm.subprocess, "run", fake_run(envelope, returncode=1))
+    with pytest.raises(LLMError) as caught:
+        backend.complete("s", "p", Shape)
+    message = str(caught.value)
+    assert "OAuth session expired" in message
+    assert "/login" in message
+    assert "usage" not in message
+
+
 def test_cli_surfaces_a_reported_error(monkeypatch):
     backend = cli(monkeypatch)
     envelope = json.dumps({"is_error": True, "result": "usage limit reached"})
