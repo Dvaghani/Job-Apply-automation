@@ -156,5 +156,45 @@ def manual_job(
     return job
 
 
+# A job the company never advertised: you write to them unasked (in German,
+# an Initiativbewerbung). Tailoring and the cover letter read this source and
+# stop talking about "the posting".
+SOURCE_UNSOLICITED = "unsolicited"
+
+UNSOLICITED_HEADER = "Unsolicited application — the company has not advertised this role."
+COMPANY_HEADING = "## About the company"
+ROLE_HEADING = "## The role I am aiming for"
+
+
+def unsolicited_job(
+    title: str, company: str, company_info: str = "", description: str = "",
+    contact: str = "", url: str = "", location: str = "",
+) -> Job:
+    """A Job for an unsolicited application, from what you collected yourself.
+
+    The company profile and the role you have in mind go into the
+    description under headings of their own, so everything downstream —
+    scoring, tailoring, the fact check — reads them as it reads a posting.
+    """
+    parts = [UNSOLICITED_HEADER]
+    if (contact or "").strip():
+        parts.append(f"Contact person: {contact.strip()}")
+    if (company_info or "").strip():
+        parts.append(f"{COMPANY_HEADING}\n\n{company_info.strip()}")
+    if (description or "").strip():
+        parts.append(f"{ROLE_HEADING}\n\n{description.strip()}")
+    job = manual_job(title, "\n\n".join(parts), company, url, location)
+    job.source = SOURCE_UNSOLICITED
+    return job
+
+
+def is_unsolicited(row) -> bool:
+    """True for a job added as an unsolicited application."""
+    try:
+        return (row["source"] or "") == SOURCE_UNSOLICITED
+    except (KeyError, IndexError, TypeError):
+        return False
+
+
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")

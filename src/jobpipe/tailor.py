@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from . import llm
 from .llm import LLMError
-from .models import stated_company
+from .models import is_unsolicited, stated_company
 from .resume import (
     DENSITY, Resume, render_cover_html, render_html, render_latex, render_markdown,
     project_facts,
@@ -181,6 +181,28 @@ Location: {location}
 
 {brief}Tailor the resume to this posting.{cover}{language}"""
 
+# Added to the prompt when the job is an unsolicited application. The system
+# prompt says "posting" throughout; this says what the posting block holds
+# instead, and what the letter must not pretend.
+UNSOLICITED = """<unsolicited_application>
+This is an unsolicited application (German: Initiativbewerbung). The company \
+has NOT advertised this role. The <posting> block holds what the candidate \
+collected instead: the company's profile, the contact person if known, and \
+the kind of role they are aiming for (the Title). Treat it as the posting \
+when tailoring the resume: aim the summary, bullets and skills at that role \
+and at what the company does.
+
+For the cover letter:
+- Say plainly in the opening that this is an unsolicited application, for a \
+role such as the Title, and why this company in particular.
+- Never mention a job advert, posting, listing, vacancy or "the position you \
+advertised", and do not claim the company is hiring.
+- "Why this company" may use only the company information given in the \
+<posting> block. If there is none, write about the work instead.
+- Close by asking whether there is a fitting opening now or in the future, \
+and inviting a conversation.
+</unsolicited_application>"""
+
 
 class TailoredBullet(BaseModel):
     source_index: int = Field(
@@ -319,6 +341,8 @@ def build_prompt(
     if len(description) > MAX_DESCRIPTION_CHARS:
         description = description[:MAX_DESCRIPTION_CHARS] + "\n[truncated]"
     extras = []
+    if is_unsolicited(row):
+        extras.append(UNSOLICITED)
     if cover_letter and brief.strip():
         extras.append(f"<cover_letter_brief>\n{brief.strip()}\n</cover_letter_brief>")
     instructions = writing_mod.prompt_block(
@@ -501,7 +525,10 @@ def _render_cover_letter(
     cover.write_text((body or "").strip() + "\n", encoding="utf-8")
     cover_html = work / f"{stem}.html"
     cover_html.write_text(
-        render_cover_html(resume, (body or "").strip(), row["company"], row["title"], language),
+        render_cover_html(
+            resume, (body or "").strip(), row["company"], row["title"], language,
+            unsolicited=is_unsolicited(row),
+        ),
         encoding="utf-8",
     )
     (work / f"{stem}.pdf").unlink(missing_ok=True)

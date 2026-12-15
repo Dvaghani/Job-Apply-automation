@@ -12,7 +12,7 @@ from . import autofill, db, doctor, enrich, ingest, portable, score, tailor, web
 from .config import ConfigError, ensure_config, load_config
 from .applicant import ApplicantError
 from .llm import LLMError
-from .models import STATUS_APPLIED, STATUS_APPROVED, manual_job
+from .models import STATUS_APPLIED, STATUS_APPROVED, manual_job, unsolicited_job
 from .resume import ResumeError
 
 
@@ -321,14 +321,36 @@ def cmd_add(config, args) -> int:
             return 2
         title = input("Job title: ").strip()
     company = (args.company or "").strip()
+    unsolicited = getattr(args, "unsolicited", False)
     if not company and sys.stdin.isatty() and not args.description_file:
-        company = input("Company (optional): ").strip()
-    description = _read_description(args).strip()
-    if not title or not description:
-        print("error: a job needs both a title and a description", file=sys.stderr)
-        return 2
+        company = input("Company: " if unsolicited else "Company (optional): ").strip()
 
-    job = manual_job(title, description, company, args.url, args.location)
+    if unsolicited:
+        company_info = ""
+        if args.company_info_file:
+            with open(args.company_info_file, encoding="utf-8") as fh:
+                company_info = fh.read().strip()
+        # With the company profile in a file, the role description is optional.
+        description = (
+            _read_description(args).strip()
+            if args.description_file or not company_info else ""
+        )
+        if not title or not company:
+            print("error: an unsolicited application needs --title (the role "
+                  "you aim for) and --company", file=sys.stderr)
+            return 2
+        if not description and not company_info:
+            print("error: give the company profile (--company-info-file) or a "
+                  "description of the role", file=sys.stderr)
+            return 2
+        job = unsolicited_job(title, company, company_info, description,
+                              args.contact, args.url, args.location)
+    else:
+        description = _read_description(args).strip()
+        if not title or not description:
+            print("error: a job needs both a title and a description", file=sys.stderr)
+            return 2
+        job = manual_job(title, description, company, args.url, args.location)
     conn = db.connect(config.db_path)
     outcome = db.add_manual(conn, job)
     conn.commit()
@@ -403,6 +425,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--description-file", "-f", default=None,
         help="read the description from this file ('-' for stdin); "
              "otherwise paste it when asked",
+    )
+    p_add.add_argument(
+        "--unsolicited", action="store_true",
+        help="an unsolicited application: the company has not advertised the "
+             "role. --title is the role you aim for, --company is required",
+    )
+    p_add.add_argument(
+        "--company-info-file", default=None,
+        help="with --unsolicited: a file with the company's profile",
+    )
+    p_add.add_argument(
+        "--contact", default="", help="with --unsolicited: the contact person",
     )
 
     p_enrich = sub.add_parser(
