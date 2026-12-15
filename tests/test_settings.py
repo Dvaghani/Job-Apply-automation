@@ -686,6 +686,7 @@ def test_every_absent_setting_shows_what_the_pipeline_uses(config):
         "sources.ashby": loaded.ashby_orgs,
         "sources.smartrecruiters": loaded.smartrecruiters_companies,
         **{f"sources.enabled.{slug}": source_on(loaded.sources, slug) for slug in LISTED},
+        "sources.mcp.name": "",
         "sources.mcp.enabled": mcp.is_enabled(loaded.mcp),
         "sources.mcp.provider": "apify",  # where a new block starts
         "sources.mcp.url": "", "sources.mcp.token": False, "sources.mcp.tool": "",
@@ -947,3 +948,66 @@ def test_a_switch_written_by_hand_means_the_same_everywhere(tmp_path, written, o
 def test_every_card_has_its_switch():
     for source in settings.SOURCES:
         assert settings.BY_KEY[source.switch].group == source.group
+
+
+# -- more than one scraper setup --------------------------------------------------
+
+OTHER = "scp-live-fedcba9876543210"
+
+
+def test_a_second_setup_is_saved_beside_the_first(with_mcp):
+    changed = settings.write(with_mcp, {
+        "sources.mcp.name": "StepStone", "sources.mcp.enabled": True,
+        "sources.mcp.token": OTHER, "sources.mcp.targets": ["https://www.stepstone.de/jobs/ai"],
+    }, "mcp_2")
+    assert "sources.mcp.name" in changed
+    loaded = load_config(with_mcp)
+    assert [key for key, _ in loaded.mcp_blocks] == ["mcp", "mcp_2"]
+    assert loaded.mcp["token"] == TOKEN and loaded.sources["mcp_2"]["token"] == OTHER
+    # Spelled out like a first block: on as asked, and a provider.
+    assert loaded.sources["mcp_2"]["enabled"] is True and loaded.sources["mcp_2"]["provider"]
+    # Each is read on its own, and neither token is ever shown.
+    assert settings.read(with_mcp, "mcp_2")["sources.mcp.name"] == "StepStone"
+    assert settings.read(with_mcp)["sources.mcp.name"] == ""
+    assert OTHER not in repr(settings.read(with_mcp, "mcp_2"))
+    assert settings.mcp_setups(with_mcp) == [
+        {"slot": "mcp", "name": "Setup 1", "enabled": True},
+        {"slot": "mcp_2", "name": "StepStone", "enabled": True}]
+    assert settings.next_slot(with_mcp) == "mcp_3"
+    assert settings.source_status(with_mcp)["mcp"]["note"] == "2 of 2 setups on"
+
+
+def test_a_test_connection_sends_only_that_setups_token(with_mcp):
+    settings.write(with_mcp, {"sources.mcp.enabled": True, "sources.mcp.token": OTHER}, "mcp_2")
+    block, _ = settings.mcp_test_block(with_mcp, {"provider": "apify"}, "mcp_2")
+    assert block["token"] == OTHER
+    block, _ = settings.mcp_test_block(with_mcp, {"provider": "apify"}, "mcp_3")
+    assert block["token"] == ""
+
+
+def test_a_setup_is_removed_with_its_token(with_mcp):
+    settings.write(with_mcp, {"sources.mcp.enabled": True, "sources.mcp.token": OTHER}, "mcp_2")
+    settings.remove_mcp(with_mcp, "mcp_2")
+    assert OTHER not in with_mcp.read_text(encoding="utf-8")
+    assert [key for key, _ in load_config(with_mcp).mcp_blocks] == ["mcp"]
+    with pytest.raises(SettingsError):
+        settings.remove_mcp(with_mcp, "mcp_2")
+
+
+@pytest.mark.parametrize("slot", ["adzuna", "mcp_1", "mcp_21", "../mcp", ""])
+def test_only_scraper_setups_can_be_named(with_mcp, slot):
+    if slot == "":
+        assert settings.check_slot(slot) == "mcp"  # none given: the first
+        return
+    before = with_mcp.read_text(encoding="utf-8")
+    with pytest.raises(SettingsError):
+        settings.write(with_mcp, {"sources.mcp.name": "x"}, slot)
+    with pytest.raises(SettingsError):
+        settings.remove_mcp(with_mcp, slot)
+    assert with_mcp.read_text(encoding="utf-8") == before
+
+
+def test_doctor_checks_every_setup(with_mcp):
+    settings.write(with_mcp, {"sources.mcp.name": "StepStone", "sources.mcp.enabled": False}, "mcp_2")
+    names = [name for _, name, _ in doctor.check_sources(load_config(with_mcp))]
+    assert "mcp" in names and "mcp_2 (StepStone)" in names

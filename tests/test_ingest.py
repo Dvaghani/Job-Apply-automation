@@ -134,3 +134,25 @@ def test_a_source_switched_off_is_not_asked(monkeypatch):
     report = ingest.IngestReport()
     ingest.collect(Config(sources={**sources, "enabled": {"adzuna": False}}), report)
     assert asked == ["lever"] and report.errors == []
+
+
+def test_every_scraper_setup_that_is_on_is_asked(monkeypatch):
+    asked = []
+
+    def fetch(block, reader, errors):
+        asked.append(block["tool"])
+        if block["tool"] == "broken":
+            errors.append("the actor failed")
+        return []
+
+    monkeypatch.setattr(ingest.mcp, "fetch", fetch)
+    sources = {
+        "mcp": {"enabled": True, "tool": "first"},
+        "mcp_2": {"enabled": False, "tool": "off"},
+        "mcp_3": {"enabled": True, "tool": "broken", "name": "StepStone"},
+        "mcp_x": {"enabled": True, "tool": "not a setup"},
+    }
+    report = ingest.IngestReport()
+    ingest.collect(Config(sources=sources), report)
+    assert asked == ["first", "broken"]
+    assert report.errors == ["StepStone: the actor failed"]

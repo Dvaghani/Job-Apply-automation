@@ -252,11 +252,15 @@ def collect(config: Config, report: IngestReport) -> list[Job]:
         except SourceError as exc:
             report.errors.append(f"germantechjobs: {exc}")
 
-    if mcp.is_enabled(config.mcp):
+    for key, block in config.mcp_blocks:
+        if not mcp.is_enabled(block):
+            continue
+        # Reported by the name it was given on the Settings page, if any.
+        label = str(block.get("name") or "").strip() or key
         problems: list[str] = []
         try:
-            found = mcp.fetch(config.mcp, page_reader(config), errors=problems)
-            log.info("mcp: %d jobs", len(found))
+            found = mcp.fetch(block, page_reader(config), errors=problems)
+            log.info("%s: %d jobs", label, len(found))
             jobs.extend(found)
         except SourceError as exc:
             problems.append(str(exc))
@@ -264,9 +268,9 @@ def collect(config: Config, report: IngestReport) -> list[Job]:
             # This source handles whatever a stranger's server sends back, so
             # it is the one where a bug could otherwise cost everyone's jobs.
             # Redacted, because nobody vetted what this message says.
-            detail = mcp.redact(config.mcp, exc)[:200]
+            detail = mcp.redact(block, exc)[:200]
             problems.append(f"unexpected {type(exc).__name__}: {detail}")
-        report.errors.extend(f"mcp: {problem}" for problem in problems)
+        report.errors.extend(f"{label}: {problem}" for problem in problems)
 
     return jobs
 
@@ -290,7 +294,7 @@ def run(config: Config, conn) -> IngestReport:
     if not any([config.greenhouse_boards, config.lever_sites, config.ashby_orgs,
                 config.smartrecruiters_companies, config.adzuna,
                 config.arbeitsagentur, config.arbeitnow, config.germantechjobs,
-                mcp.is_enabled(config.mcp)]):
+                any(mcp.is_enabled(b) for _, b in config.mcp_blocks)]):
         report.errors.append(
             "no sources configured and switched on — run `jobpipe doctor` to see what's missing"
         )

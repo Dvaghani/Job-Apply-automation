@@ -980,9 +980,9 @@ def test_api_settings_reads_values_and_status_inside_saving_lock(editable, monke
         t.join(5)
         locked[name] = result[0]
 
-    def wrapped_read(path):
+    def wrapped_read(path, *rest):
         check_locked("read")
-        return real_read(path)
+        return real_read(path, *rest)
 
     def wrapped_status(path):
         check_locked("status")

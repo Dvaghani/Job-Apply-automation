@@ -83,10 +83,12 @@ def _config_summary(config: Config) -> dict:
     if adzuna.get("app_id"):
         queries = adzuna.get("queries") or []
         active.append(f"adzuna ({len(queries)} queries, {adzuna.get('country', '?')})")
-    if settings_mod.mcp_enabled(config.mcp):
-        targets = config.mcp.get("targets") or []
-        provider = settings_mod.mcp_provider(config.mcp)
-        active.append(f"mcp ({len(targets)} targets, {provider})")
+    for key, block in config.mcp_blocks:
+        if settings_mod.mcp_enabled(block):
+            targets = block.get("targets") or []
+            provider = settings_mod.mcp_provider(block)
+            name = str(block.get("name") or "").strip() or key
+            active.append(f"{name} ({len(targets)} targets, {provider})")
     return {
         "path": config.path,
         "backend": config.backend,
@@ -372,11 +374,26 @@ def create_app(
     @app.route("/settings")
     def settings():
         writing = writing_mod.load(getattr(config, "writing_path", "writing.json"))
+        # Which scraper setup the MCP card shows: a saved one, or a new one.
+        setups = settings_mod.mcp_setups(config.path)
+        slot = request.args.get("mcp") or "mcp"
+        if slot == "new":
+            # Under the address it will be saved at, so a reload stays on it.
+            return redirect(url_for(
+                "settings", mcp=settings_mod.next_slot(config.path) or "mcp",
+                _anchor="source-mcp"))
+        try:
+            slot = settings_mod.check_slot(slot)
+        except settings_mod.SettingsError:
+            slot = "mcp"
         return render_template(
             "settings.html",
             page="settings",
             groups=dict(settings_mod.grouped()),
-            values=settings_mod.read(config.path),
+            values=settings_mod.read(config.path, slot),
+            mcp_slot=slot,
+            mcp_setups=setups,
+            mcp_next=settings_mod.next_slot(config.path),
             sources=settings_mod.SOURCES,
             status=settings_mod.source_status(config.path),
             backend_aliases=BACKEND_ALIASES,
@@ -540,10 +557,11 @@ def create_app(
         body = request.get_json(silent=True) or {}
         with settings_mod._saving:
             try:
-                changed = settings_mod.write(config.path, body.get("values") or {})
+                slot = settings_mod.check_slot(body.get("mcp_slot"))
+                changed = settings_mod.write(config.path, body.get("values") or {}, slot)
             except settings_mod.SettingsError as exc:
                 return jsonify(error=str(exc), field=exc.key), 400
-            values = settings_mod.read(config.path)
+            values = settings_mod.read(config.path, slot)
             status = settings_mod.source_status(config.path)
         # The one setting this server acts on itself: the next tailoring
         # runs in a process of its own, a rebuild here.
@@ -554,7 +572,18 @@ def create_app(
             restart_required=bool(changed),
             values=values,
             status=status,
+            mcp_setups=settings_mod.mcp_setups(config.path),
         )
+
+    @app.post("/api/settings/mcp/remove")
+    def api_mcp_remove():
+        """Delete one scraper setup, its token with it."""
+        body = request.get_json(silent=True) or {}
+        try:
+            settings_mod.remove_mcp(config.path, body.get("slot"))
+        except settings_mod.SettingsError as exc:
+            return jsonify(error=str(exc)), 400
+        return jsonify(ok=True, mcp_setups=settings_mod.mcp_setups(config.path))
 
     @app.get("/api/models")
     def api_models():
@@ -585,7 +614,8 @@ def create_app(
         """
         body = request.get_json(silent=True) or {}
         try:
-            block, note = settings_mod.mcp_test_block(config.path, body)
+            block, note = settings_mod.mcp_test_block(
+                config.path, body, settings_mod.check_slot(body.get("slot")))
         except ImportError:
             return jsonify(error=MCP_MISSING), 501
         except settings_mod.SettingsError as exc:

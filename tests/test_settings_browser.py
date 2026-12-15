@@ -196,7 +196,7 @@ def test_only_what_was_edited_is_sent(open_page, config):
     page.on("request", lambda r: sent.append(r.post_data_json) if r.method == "POST" else None)
     control(page, "min_score").fill("50")
     save(page)
-    assert sent == [{"values": {"min_score": 50}}]
+    assert sent == [{"values": {"min_score": 50}, "mcp_slot": "mcp"}]
     assert config.read_text(encoding="utf-8") == before + "min_score: 50\n"
 
 
@@ -502,3 +502,24 @@ def test_a_source_is_switched_off_from_its_card_header(open_page, config):
 def test_every_source_shows_exactly_one_switch(open_page):
     page = open_page()
     assert page.locator(".source").count() == page.locator(".source > header .switch").count() == 9
+
+
+def test_a_second_scraper_setup_is_added_and_removed(open_page, with_mcp):
+    page = open_page("#source-mcp")
+    assert page.locator("#mcp-slot option").all_inner_texts() == [
+        "Setup 1", "Add another setup…"]
+    page.select_option("#mcp-slot", "new")
+    page.wait_for_url("**/settings?mcp=mcp_2#source-mcp")
+    assert control(page, "sources.mcp.url").input_value() == ""  # a blank setup
+    control(page, "sources.mcp.name").fill("StepStone")
+    assert "Saved" in save(page)
+    loaded = load_config(with_mcp)
+    assert [key for key, _ in loaded.mcp_blocks] == ["mcp", "mcp_2"]
+    assert loaded.sources["mcp_2"]["name"] == "StepStone"
+    assert loaded.mcp["url"] == "http://localhost:9/mcp"  # the first is untouched
+    assert "StepStone (off)" in page.locator("#mcp-slot").inner_text()
+
+    page.on("dialog", lambda d: d.accept())
+    page.click("#mcp-remove")
+    page.wait_for_url("**/settings?mcp=mcp#source-mcp")
+    assert [key for key, _ in load_config(with_mcp).mcp_blocks] == ["mcp"]

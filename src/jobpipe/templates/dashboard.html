@@ -408,7 +408,7 @@
         '<div class="sc' + (j.score === null ? " none" : "") + '">' +
           (j.score === null ? "&ndash;&ndash;" : j.score) + "</div>" +
         '<div class="body">' +
-          '<div class="name"><a href="' + esc(j.url) + '" target="_blank" rel="noopener">' +
+          '<div class="name"><a href="' + esc(j.url) + '" target="_blank" rel="noopener noreferrer">' +
             esc(j.title) + "</a></div>" +
           '<div class="meta">' + esc(j.company) +
             (j.location ? " &middot; " + esc(j.location) : "") + " &middot; " + tag + "</div>" +

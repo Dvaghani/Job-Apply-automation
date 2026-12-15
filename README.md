@@ -437,6 +437,16 @@ http works for localhost). A saved token is tied to the address it was saved
 with: pointing the source somewhere else asks for a new one. You are
 responsible for whether a site's terms allow scraping it.
 
+**More than one scraper.** The **Setup** menu on the card adds another one,
+for example a StepStone Actor beside an Indeed one, each with its own name,
+provider, token, tool, arguments, targets and on/off switch. Ingest runs every
+setup that is on and reports problems under its name. In `config.yaml` they sit
+beside the first as `mcp_2:`, `mcp_3:` and so on, up to `mcp_20:`. Each token
+stays with its own setup and address.
+
+Links to postings open without telling the site they came from this
+dashboard: StepStone refuses a visit referred by a local address.
+
 **Switching a source off.** Every source has an on/off switch on its card in
 `/settings`. Off skips it on the next ingest and keeps its search terms and
 keys. In `config.yaml` that is `sources: enabled: {adzuna: false}`.

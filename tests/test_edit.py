@@ -381,3 +381,12 @@ def test_the_editor_changes_the_resume(job, page):
     assert page.input_value("#summary") == "Written by me."
     assert page.locator('#skills input[value="Docker"]').is_checked()
     assert not page.locator('#skills input[value="C++"]').is_checked()
+
+
+def test_job_links_do_not_tell_the_site_they_came_from_this_dashboard(job, page):
+    # StepStone refuses a visit referred by a local address.
+    review = job.client.get("/review?status=approved").get_data(as_text=True)
+    assert 'href="https://x.example/1" target="_blank" rel="noopener noreferrer"' in review
+    page.goto("/")
+    link = page.locator('#approved a[href="https://x.example/1"]')
+    assert link.get_attribute("rel") == "noopener noreferrer"

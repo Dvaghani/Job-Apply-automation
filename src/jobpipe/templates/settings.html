@@ -381,7 +381,29 @@
           <p>{{ src.description }}</p>
         </header>
         <div class="fields" id="source-{{ src.slug }}-fields"
-             {% if not status[src.slug].configured %}hidden{% endif %}>
+             {% if not status[src.slug].configured and not (src.slug == 'mcp' and mcp_setups) %}hidden{% endif %}>
+          {% if src.slug == 'mcp' %}
+          <div class="field wide" id="mcp-setups">
+            <div class="row">
+              <label for="mcp-slot">Setup</label>
+              <select id="mcp-slot" aria-describedby="mcp-setups-note">
+                {% set listed = mcp_setups | map(attribute='slot') | list %}
+                {% for setup in mcp_setups %}
+                <option value="{{ setup.slot }}" {{ 'selected' if setup.slot == mcp_slot }}>{{ setup.name }}{{ '' if setup.enabled else ' (off)' }}</option>
+                {% endfor %}
+                {% if mcp_slot not in listed %}
+                <option value="{{ mcp_slot }}" selected>New setup (not saved yet)</option>
+                {% elif mcp_next %}
+                <option value="new">Add another setup…</option>
+                {% endif %}
+              </select>
+              <button type="button" id="mcp-remove" {{ 'hidden' if mcp_slot not in listed }}>Remove this setup</button>
+            </div>
+            <p class="muted small" id="mcp-setups-note">Each setup is a scraper of its own,
+              for example one for StepStone and one for Indeed. Ingest runs every
+              setup that is switched on. The switch above is this setup's.</p>
+          </div>
+          {% endif %}
           {% for s in groups[src.group] if s.key != src.switch %}
             {{ render_field(s) }}
             {% if s.key == 'sources.mcp.token' %}
@@ -430,6 +452,8 @@
   "use strict";
 
   var current = {{ values | tojson }};
+  // The scraper setup the MCP card edits: mcp, mcp_2, …
+  var MCP_SLOT = {{ mcp_slot | tojson }};
   var STATUS = {{ status | tojson }};
   var BACKEND_ALIASES = {{ backend_aliases | tojson }};
   var PROVIDERS = {{ mcp_providers | tojson }};
@@ -936,6 +960,7 @@
     mcpGo.disabled = true;
     note(mcpOut, "Connecting…");
     post("/api/mcp/test", {
+      slot: MCP_SLOT,
       provider: read(mcp("provider")),
       url: read(mcp("url")),
       token: token.querySelector("input").value.trim(),
@@ -1219,7 +1244,7 @@
     var nothing = Promise.resolve({});
     Promise.all([
       hasWriting ? attempt(post("/api/writing", writing)) : nothing,
-      hasValues ? attempt(post("/api/settings", { values: values })) : nothing
+      hasValues ? attempt(post("/api/settings", { values: values, mcp_slot: MCP_SLOT })) : nothing
     ]).then(function (results) {
       saving = false;
       byId("save").disabled = byId("revert").disabled = false;
@@ -1237,6 +1262,7 @@
       }
       if (results[1].done) {
         current = results[1].done.values;
+        showSetups(results[1].done.mcp_setups);
         STATUS = results[1].done.status;
         refresh();
         renderStatus(STATUS);
@@ -1269,6 +1295,53 @@
       || el.querySelector("input:not(:disabled),select,textarea,button");
     if (input) { input.classList.add("bad"); input.focus(); }
     el.scrollIntoView({ block: "center" });
+  }
+
+  // --- more than one scraper setup ----------------------------------------------
+
+  function unsavedNow() { return !bar.hidden && !byId("save").hidden; }
+  function openSetup(slot) {
+    location.href = "/settings?mcp=" + encodeURIComponent(slot) + "#source-mcp";
+  }
+  // After a save the new setup is a saved one: list it under its name.
+  function showSetups(setups) {
+    var select = byId("mcp-slot");
+    if (!select || !setups) { return; }
+    var saved = setups.some(function (s) { return s.slot === MCP_SLOT; });
+    if (!saved) { return; }
+    select.textContent = "";
+    setups.forEach(function (s) {
+      var o = document.createElement("option");
+      o.value = s.slot;
+      o.textContent = s.name + (s.enabled ? "" : " (off)");
+      o.selected = s.slot === MCP_SLOT;
+      select.appendChild(o);
+    });
+    if (setups.length < 20) {
+      var add = document.createElement("option");
+      add.value = "new";
+      add.textContent = "Add another setup…";
+      select.appendChild(add);
+    }
+    byId("mcp-remove").hidden = false;
+  }
+  if (byId("mcp-slot")) {
+    byId("mcp-slot").addEventListener("change", function () {
+      var slot = this.value;
+      if (unsavedNow() && !confirm("You have unsaved changes on this page. Switch setup and lose them?")) {
+        this.value = MCP_SLOT;
+        return;
+      }
+      if (slot === "new") { location.href = "/settings?mcp=new#source-mcp"; return; }
+      openSetup(slot);
+    });
+    byId("mcp-remove").addEventListener("click", function () {
+      var name = byId("mcp-slot").selectedOptions[0].textContent;
+      if (!confirm("Remove the scraper setup \u201c" + name + "\u201d, its token included? Jobs it already found stay.")) { return; }
+      post("/api/settings/mcp/remove", { slot: MCP_SLOT }).then(function () {
+        openSetup("mcp");
+      }, function (e) { report("Not removed: " + sentence(e.message), "bad", false); });
+    });
   }
 
   byId("revert").addEventListener("click", function () {

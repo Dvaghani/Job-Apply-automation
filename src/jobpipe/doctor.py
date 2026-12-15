@@ -228,9 +228,11 @@ def check_sources(config) -> list[tuple[str, str, str]]:
             configured += 1
             out.append(_check(OK, label, detail(block)))
 
-    status, detail = _check_mcp(config.mcp)
-    configured += status == OK
-    out.append(_check(status, "mcp", detail))
+    for key, block in config.mcp_blocks or [("mcp", {})]:
+        status, detail = _check_mcp(block)
+        configured += status == OK
+        name = str(block.get("name") or "").strip()
+        out.append(_check(status, f"{key} ({name})" if name else key, detail))
 
     if configured == 0 and not any(s == FAIL for s, _, _ in out):
         out.append(_check(FAIL, "sources", "nothing is configured and switched on — `ingest` will find nothing"))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -44,6 +45,18 @@ BACKEND_ALIASES = {
     "gemini-api": "gemini",
     "google": "gemini",
 }
+
+
+# An MCP setup's key under `sources:`. The first is `mcp`; more scraping
+# setups (another actor, another site) sit beside it as `mcp_2`, `mcp_3`, …
+MCP_SLOT = re.compile(r"^mcp(?:_([2-9]|1[0-9]|20))?$")
+
+
+def mcp_slots(sources: dict | None) -> list[str]:
+    """The keys of the MCP setups in `sources`, in order."""
+    found = [k for k, v in (sources or {}).items()
+             if isinstance(k, str) and MCP_SLOT.match(k) and isinstance(v, dict)]
+    return sorted(found, key=lambda k: int(MCP_SLOT.match(k).group(1) or 1))
 
 
 def canonical_backend(backend: str | None) -> str:
@@ -188,8 +201,13 @@ class Config:
 
     @property
     def mcp(self) -> dict:
-        """A scraping service reached over MCP (Apify, or your own)."""
+        """The first scraping service reached over MCP (Apify, or your own)."""
         return dict(self.sources.get("mcp", {}) or {})
+
+    @property
+    def mcp_blocks(self) -> list[tuple[str, dict]]:
+        """Every MCP setup, as (its key, its block): `mcp`, then `mcp_2`, …"""
+        return [(key, dict(self.sources.get(key) or {})) for key in mcp_slots(self.sources)]
 
     def resume_for(self, language: str = "en") -> str:
         """The master resume to tailor from, for one output language.

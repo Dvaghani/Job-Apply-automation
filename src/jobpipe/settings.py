@@ -52,7 +52,9 @@ from .config import (
     DEFAULT_CLI_MODEL,
     DEFAULT_GEMINI_MODEL,
     DEFAULT_MODEL,
+    MCP_SLOT,
     load_config,
+    mcp_slots,
     source_on,
 )
 
@@ -245,6 +247,12 @@ SETTINGS: list[Setting] = [
 
     # -- a scraping service, reached over MCP ------------------------------
     Setting(
+        ("sources", "mcp", "name"), "Name", "text", MCP_GROUP,
+        "Only to tell your setups apart, for example StepStone. Ingest "
+        "reports problems under it.",
+        placeholder="StepStone",
+    ),
+    Setting(
         ("sources", "mcp", "enabled"), "Use this source", "bool", MCP_GROUP,
         "Off keeps everything below but leaves it out of Ingest. Each target "
         "is a paid call on most services.",
@@ -395,6 +403,43 @@ def _dig(data, path: tuple[str, ...]):
     return node
 
 
+def check_slot(slot) -> str:
+    """`slot` if it names an MCP setup (mcp, mcp_2, … mcp_20), else refused."""
+    slot = str(slot or "mcp")
+    if not MCP_SLOT.match(slot):
+        raise SettingsError(f"Not a scraper setup: {slot}")
+    return slot
+
+
+def _at(path: tuple[str, ...], slot: str = "mcp") -> tuple[str, ...]:
+    """A setting's place in the file, in the MCP setup `slot` if it is one."""
+    if path[:2] == ("sources", "mcp"):
+        return ("sources", slot, *path[2:])
+    return path
+
+
+def mcp_setups(config_path: str | Path) -> list[dict]:
+    """The MCP setups saved, for the page to switch between."""
+    path = Path(config_path)
+    sources = _dig(_load(path), ("sources",)) if path.exists() else None
+    out = []
+    for n, key in enumerate(mcp_slots(sources if isinstance(sources, dict) else {})):
+        block = sources[key]
+        name = str(block.get("name") or "").strip()
+        out.append({"slot": key, "name": name or f"Setup {n + 1}",
+                    "enabled": mcp_enabled(block)})
+    return out
+
+
+def next_slot(config_path: str | Path) -> str | None:
+    """The key a new MCP setup would be saved under, or None if all are taken."""
+    taken = {s["slot"] for s in mcp_setups(config_path)}
+    for key in ["mcp", *(f"mcp_{n}" for n in range(2, 21))]:
+        if key not in taken:
+            return key
+    return None
+
+
 # Query parameters that carry a credential, by the names services give them.
 _SECRET_PARAM = re.compile(
     r"token|secret|passw|auth|signature|api[-_]?key|access[-_]?key|^key$", re.I
@@ -475,11 +520,11 @@ def _quoted(text: str) -> str:
     return text if same else DoubleQuotedScalarString(text)
 
 
-def saved_mcp(config_path: str | Path) -> dict:
-    """The `mcp:` block as saved, token included. For the server only: this
-    must never be put in a response."""
+def saved_mcp(config_path: str | Path, slot: str = "mcp") -> dict:
+    """An MCP setup's block as saved, token included. For the server only:
+    this must never be put in a response."""
     path = Path(config_path)
-    block = _dig(_load(path), ("sources", "mcp")) if path.exists() else None
+    block = _dig(_load(path), ("sources", check_slot(slot))) if path.exists() else None
     return dict(block) if isinstance(block, dict) else {}
 
 
@@ -549,10 +594,18 @@ def source_status(config_path: str | Path) -> dict[str, dict]:
                (f"{len(names)} compan{'y' if len(names) == 1 else 'ies'}")
                if names else "Add a company to use it", len(names))
 
-    mcp = block("mcp")
-    configured, note = _mcp_status(mcp)
+    # Every setup counts: the card is on if any of them would fetch.
+    sources = _dig(data, ("sources",))
+    slots = mcp_slots(sources if isinstance(sources, dict) else {}) or ["mcp"]
+    states = [(_mcp_status(block(key)), block(key)) for key in slots]
+    working = [(note, b) for (ok, note), b in states if ok]
+    if len(slots) == 1 or not working:
+        configured, note = states[0][0] if not working else (True, working[0][0])
+    else:
+        configured = True
+        note = f"{len(working)} of {len(slots)} setups on"
     out["mcp"] = {"configured": configured, "note": note,
-                  "count": (len(_as_list(mcp.get("targets"))) or 1) if configured else 0}
+                  "count": sum(len(_as_list(b.get("targets"))) or 1 for _, b in working)}
     return out
 
 
@@ -581,8 +634,10 @@ def _mcp_status(block: dict) -> tuple[bool, str]:
     return True, f"{len(targets) or 1} target{'s' if len(targets) > 1 else ''}"
 
 
-def read(config_path: str | Path) -> dict:
-    """Current values for everything editable, keyed by dotted path."""
+def read(config_path: str | Path, slot: str = "mcp") -> dict:
+    """Current values for everything editable, keyed by dotted path. The MCP
+    settings are those of the setup `slot`."""
+    slot = check_slot(slot)
     path = Path(config_path)
     if not path.exists():
         raise SettingsError(f"No config at {path}")
@@ -590,21 +645,22 @@ def read(config_path: str | Path) -> dict:
 
     out = {}
     for setting in SETTINGS:
-        value = _dig(data, setting.path)
+        where = _at(setting.path, slot)
+        value = _dig(data, where)
         if setting.kind == "list":
             # Trimmed as the page trims it, so sending a list back unedited
             # does not count as an edit.
             out[setting.key] = _as_list(value)
         elif setting.kind == "bool":
             if setting.key == "sources.mcp.enabled":
-                out[setting.key] = mcp_enabled(_dig(data, setting.path[:-1]))
+                out[setting.key] = mcp_enabled(_dig(data, where[:-1]))
                 continue
             if setting.path[:2] == ("sources", "enabled"):
                 out[setting.key] = source_on(_dig(data, ("sources",)), setting.path[-1])
                 continue
             # Absent is the default; written but empty is off, as ingest's
             # bool(block.get(key, default)) has it.
-            parent = _dig(data, setting.path[:-1])
+            parent = _dig(data, where[:-1])
             present = isinstance(parent, dict) and setting.path[-1] in parent
             out[setting.key] = bool(value) if present else setting.default == "true"
         elif setting.kind == "secret":
@@ -625,7 +681,7 @@ def read(config_path: str | Path) -> dict:
             # be ahead of this list.
             out[setting.key] = str(value) if value is not None else setting.default
             if setting.key == "sources.mcp.provider" and (
-                block := _dig(data, setting.path[:-1])
+                block := _dig(data, where[:-1])
             ):
                 out[setting.key] = mcp_provider(block)
         elif setting.kind == "model":
@@ -821,27 +877,28 @@ def _backup_config(path: Path) -> None:
         raise
 
 
-def write(config_path: str | Path, values: dict) -> list[str]:
+def write(config_path: str | Path, values: dict, slot: str = "mcp") -> list[str]:
     """Apply `values` to the config file. Returns the keys actually changed.
+    The MCP settings among them go to the setup `slot`.
 
     Validated, backed up and written atomically, in that order: an edit that
     would not load is refused before the file is touched, and a crash
     mid-write cannot leave a half-written config behind.
     """
     with _saving:
-        return _write(Path(config_path), values)
+        return _write(Path(config_path), values, check_slot(slot))
 
 
-def _write(path: Path, values: dict) -> list[str]:
-    current = read(path)
+def _write(path: Path, values: dict, slot: str = "mcp") -> list[str]:
+    current = read(path, slot)
 
     unknown = set(values) - set(BY_KEY)
     if unknown:
         raise SettingsError(f"Not a setting: {', '.join(sorted(unknown))}")
 
     raw_before = _load(path)
-    before = dict(_dig(raw_before, ("sources", "mcp")) or {}) if isinstance(
-        _dig(raw_before, ("sources", "mcp")), dict
+    before = dict(_dig(raw_before, ("sources", slot)) or {}) if isinstance(
+        _dig(raw_before, ("sources", slot)), dict
     ) else {}
     text = path.read_text(encoding="utf-8")
     try:
@@ -861,7 +918,7 @@ def _write(path: Path, values: dict) -> list[str]:
             edited, secret = _for_setting(setting, _secret_edit, raw, saved)
             if edited:
                 changed.append(key)
-                _place(data, setting.path, secret)
+                _place(data, _at(setting.path, slot), secret)
             continue
         # Validate what changed, not what was merely sent back. The page
         # submits every field on every save, and a value hand-written into
@@ -872,18 +929,38 @@ def _write(path: Path, values: dict) -> list[str]:
         cleaned = _for_setting(setting, _clean, setting, raw)
         if cleaned == current.get(key):
             continue
-        if cleaned is None and _dig(data, setting.path) is None:
+        if cleaned is None and _dig(data, _at(setting.path, slot)) is None:
             continue  # clearing a default that was never in the file
         changed.append(key)
-        _place(data, setting.path, cleaned)
+        _place(data, _at(setting.path, slot), cleaned)
 
     if not changed:
         return []
 
-    _keep_token_home(before, data, changed, values)
+    _keep_token_home(before, data, changed, values, slot)
     if not before:
-        _complete_new_mcp(data, values)
+        _complete_new_mcp(data, values, slot)
+    _commit(path, text, data, raw_before)
+    return changed
 
+
+def remove_mcp(config_path: str | Path, slot: str) -> None:
+    """Delete one MCP setup from the file, its token with it."""
+    path = Path(config_path)
+    slot = check_slot(slot)
+    with _saving:
+        raw_before = _load(path)
+        text = path.read_text(encoding="utf-8")
+        data = _yaml(text).load(text) or {}
+        sources = data.get("sources") if isinstance(data, dict) else None
+        if not isinstance(sources, dict) or slot not in sources:
+            raise SettingsError("That scraper setup is not saved")
+        del sources[slot]
+        _commit(path, text, data, raw_before)
+
+
+def _commit(path: Path, text: str, data, raw_before: dict) -> None:
+    """Write the edited file in place of the old one, if it still loads."""
     # Render first, then check it still loads, then swap it in. Writing an
     # unloadable config would break every command including the one that
     # could fix it.
@@ -907,7 +984,6 @@ def _write(path: Path, values: dict) -> list[str]:
     finally:
         # Whatever went wrong, interrupts included: it is a copy of the token.
         temp.unlink(missing_ok=True)
-    return changed
 
 
 def _for_setting(setting: Setting, check, *args):
@@ -919,22 +995,24 @@ def _for_setting(setting: Setting, check, *args):
         raise
 
 
-def _complete_new_mcp(data, values: dict) -> None:
+def _complete_new_mcp(data, values: dict, slot: str = "mcp") -> None:
     """Spell out a first `mcp:` block's switch and provider.
 
     Without `enabled` the pipeline takes a block to be on. Someone who filled
     the card in and left it off would otherwise have switched it on.
     """
-    block = _dig(data, ("sources", "mcp"))
+    block = _dig(data, ("sources", slot))
     if not isinstance(block, dict) or not block:
         return
     block.setdefault("enabled", bool(values.get("sources.mcp.enabled")))
     block.setdefault("provider", BY_KEY["sources.mcp.provider"].default)
     order = [s.path[-1] for s in SETTINGS if s.group == MCP_GROUP]
-    data["sources"]["mcp"] = {k: block[k] for k in order if k in block}
+    data["sources"][slot] = {k: block[k] for k in order if k in block}
 
 
-def _keep_token_home(before: dict, data, changed: list[str], values: dict) -> None:
+def _keep_token_home(
+    before: dict, data, changed: list[str], values: dict, slot: str = "mcp",
+) -> None:
     """Refuse to point a saved token at a server it was not entered for.
 
     The token is sent to whatever address the block names. Changing the
@@ -948,7 +1026,7 @@ def _keep_token_home(before: dict, data, changed: list[str], values: dict) -> No
     if raw == CLEAR or (isinstance(raw, str) and raw.strip()):
         return
     old = mcp_origin(before)
-    if old and old != mcp_origin(_dig(data, ("sources", "mcp")) or {}):
+    if old and old != mcp_origin(_dig(data, ("sources", slot)) or {}):
         refusal = SettingsError(
             f"The saved access token belongs to {old}. Enter the token for "
             "the new server, or clear the saved one"
@@ -957,7 +1035,9 @@ def _keep_token_home(before: dict, data, changed: list[str], values: dict) -> No
         raise refusal
 
 
-def mcp_test_block(config_path: str | Path, form: dict) -> tuple[dict, str]:
+def mcp_test_block(
+    config_path: str | Path, form: dict, slot: str = "mcp",
+) -> tuple[dict, str]:
     """The `mcp:` block to test for what the page has typed so far, plus a
     note when the saved token was left out of it.
 
@@ -966,7 +1046,7 @@ def mcp_test_block(config_path: str | Path, form: dict) -> tuple[dict, str]:
     Otherwise typing another address and pressing Test would be a way to have
     the token delivered there.
     """
-    saved = saved_mcp(config_path)
+    saved = saved_mcp(config_path, slot)
     provider = _clean(BY_KEY["sources.mcp.provider"], form.get("provider"))
     url = str(form.get("url") or "").strip()
     saved_url = str(saved.get("url") or "").strip()
@@ -1075,7 +1155,7 @@ def _collect_secrets(block, secrets: set[str], urls: list[str]) -> None:
         secrets.update(_url_secrets(url))
     sources = block.get("sources")
     if isinstance(sources, dict):
-        for name in ("mcp", "adzuna"):
+        for name in ("adzuna", *mcp_slots(sources)):
             _collect_secrets(sources.get(name), secrets, urls)
 
 
