@@ -910,12 +910,21 @@ def create_app(
             fingerprint, _language(request.args.get("language")))
         if problem:
             return problem
+        language = _language(request.args.get("language"))
+        # The model's, from tailoring, first: it reads the whole posting, not
+        # only words on a list. Then the list's, where it found more.
+        found = []
+        if row["output_dir"]:
+            found = [dict(s.model_dump(), source="ai") for s in
+                     tailor.saved_suggestions(Path(row["output_dir"]), language)]
         try:
-            found = skills.suggest_local(resume, row)
+            local = skills.suggest_local(resume, row)
         except skills.SkillsError:
-            found = []
-        return jsonify(chosen=skills.chosen(row),
-                       suggestions=[s.model_dump() for s in found])
+            local = []
+        for s in local:
+            if not any(skills.same(s.name, f["name"]) for f in found):
+                found.append(dict(s.model_dump(), source="list"))
+        return jsonify(chosen=skills.chosen(row), suggestions=found)
 
     @app.post("/api/skills/<fingerprint>")
     @_one_at_a_time(documents)

@@ -415,3 +415,18 @@ def test_approving_the_last_unscored_job_keeps_the_page_where_it_was(job, page):
     assert page.locator('[data-n="new"]').inner_text() == "29"
     assert page.locator('[data-n="approved"]').inner_text() == "2"
     assert db.get(job.conn, fp)["status"] == "approved"
+
+
+def test_add_skills_offers_the_ais_suggestions_first(job):
+    state = job.directory / ".work" / "tailoring.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    data["tailoring"]["suggested_skills"] = [
+        {"name": "Kubernetes", "importance": "required", "closest": ""},
+        {"name": "docker", "importance": "preferred", "closest": ""}]
+    state.write_text(json.dumps(data), encoding="utf-8")
+    found = job.client.get(f"/api/skills/{job.fp}?language=en").get_json()["suggestions"]
+    # The list also finds Docker in the posting; it is offered once, as the AI's.
+    assert [(s["name"], s["source"]) for s in found] == [
+        ("Kubernetes", "ai"), ("docker", "ai")]
+    german = job.client.get(f"/api/skills/{job.fp}?language=de").get_json()["suggestions"]
+    assert [(s["name"], s["source"]) for s in german] == [("Docker", "list")]

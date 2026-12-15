@@ -109,6 +109,7 @@
   .skills li small{display:block;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
   .skills .need{margin-left:auto;flex:none;font-size:12px;color:var(--muted);font-weight:600}
   .skills .need.required{color:var(--accent)}
+  .skills .by-ai{font-size:11px;font-weight:600;color:var(--accent);border:1px solid currentColor;border-radius:4px;padding:0 4px;margin-left:4px}
   .skills .found{margin-top:22px}
   .skills .own .row{flex-wrap:nowrap}
   .skills .own input{flex:1;min-width:0}
@@ -265,6 +266,8 @@
         <p id="skills-job"></p>
         <p>resume.pdf is made again with them in its skills section. No AI is used, and
           nothing else changes. Add only what you really can do.</p>
+        <p class="hint">Marked AI: found by the AI when it tailored this resume. The rest
+          come from a built-in list of skills.</p>
       </header>
       <div class="inner">
         <section class="own">
@@ -704,6 +707,7 @@
     skillsList.innerHTML = skillsFor.suggestions.map(function (s) {
       return '<li><label><input type="checkbox" value="' + esc(s.name) + '"' +
         (isPicked(s.name) ? " checked" : "") + "><span><b>" + esc(s.name) + "</b>" +
+        (s.source === "ai" ? ' <span class="by-ai" title="Found by the AI while tailoring">AI</span>' : "") +
         (s.closest ? "<small>Closest in your resume: " + esc(s.closest) + "</small>" : "") +
         '</span><span class="need ' + (s.importance === "required" ? "required" : "") + '">' +
         (s.importance === "required" ? "Required" : "Nice to have") + "</span></label></li>";

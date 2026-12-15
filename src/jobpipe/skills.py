@@ -231,6 +231,11 @@ def _normal(text: str) -> str:
     return re.sub(r"[\s\-‐-―]+", " ", text).strip().casefold()
 
 
+def same(a: str, b: str) -> bool:
+    """Whether two skill names are the same skill, spelling aside."""
+    return _normal(a) == _normal(b)
+
+
 def mentions(text: str, skill: str) -> bool:
     """Whether `text` names `skill` as a whole word: "C" is not in "C++"."""
     term = re.escape(_normal(skill))
@@ -489,8 +494,8 @@ def prompt_block(extra: Iterable[str]) -> str:
     return (
         f"<confirmed_skills>\n{', '.join(names)}\n</confirmed_skills>\n"
         "The candidate confirmed having these skills for this application. They "
-        "are in the resume's skill list, so include them in selected_skills, and "
-        "do not report them as gaps. Nobody said where they were used: never "
+        "are in the resume's skill list, so do not suggest them or report "
+        "them as gaps. Nobody said where they were used: never "
         "put one into a role or project bullet, and in a cover letter say no "
         "more than that the candidate knows it."
     )

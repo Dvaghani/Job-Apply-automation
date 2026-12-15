@@ -500,13 +500,18 @@ without a model call.
 
 **Skills after tailoring.** Press **Add skills** on a tailored job to see the
 words its posting uses that your resume does not mention, since applicant
-tracking systems match words. They are found by a built-in skill list, not by a
-model. Nothing is ticked for you: tick the ones you really have, or type your
+tracking systems match words. Those marked **AI** were found by the model
+while it tailored the resume, in the same call, so they cost no extra request;
+the rest come from a built-in skill list. Nothing is ticked for you: tick the ones you really have, or type your
 own. The resume is then rebuilt from its saved tailoring with them as a group
 of their own, and they are listed in its notes.md; nothing else changes and no
 AI is used. Your master stays as it is, the skills are kept if you tailor the
 job again, and a bullet that claims to have *used* one is flagged like any
 other invention.
+
+Tailoring does not rewrite your skills section: it prints your master's
+skills in your master's order, and the model is not asked for them. The
+cover-letter rules are only sent when a letter is asked for.
 
 **Editing a tailored resume.** **Edit resume** opens the title under your
 name, the summary, skills and every line under your jobs and projects: change,

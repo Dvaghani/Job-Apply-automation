@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from . import llm
 from .llm import LLMError
-from .models import is_unsolicited, stated_company
+from .models import clean_text, is_unsolicited, stated_company
 from .resume import (
     Resume, densities, known_style, render_cover_html, render_html, render_latex,
     render_markdown, project_facts,
@@ -114,8 +114,13 @@ Avoid hyphenated compounds too: "cross platform", "real time". In German \
 prefer wording that needs none ("Anbindung der OpenAI API" over \
 "OpenAI-API-Anbindung"). Keep a hyphen only where it is part of a name \
 (ECU-TEST) or German spelling requires it.
-- Order skills by relevance to the posting; include only skills the master \
-already lists.
+- Do not list the resume's skills: they are printed as the master has them. \
+In `suggested_skills`, name the skills, tools and technologies the posting \
+asks for that the master does not mention anywhere, as the posting writes \
+them, at most 15, the posting's must-haves first. For each, say whether the \
+posting requires or merely prefers it, and give the master's own wording for \
+the nearest related skill, if it has one. These are shown to the candidate, \
+who adds only the ones that are true; never use one in the resume or letter.
 - In `projects`, return EVERY project the master lists, most relevant to \
 THIS posting first, each with every one of its bullets rewritten to the same \
 length rule as the rest. As with roles, reorder and rephrase; never drop.
@@ -132,9 +137,12 @@ lines, not by dropping bullets.
 
 For `source_index`, give the index of the master bullet each rewrite came \
 from, counting from 0 within that role or project. This is checked, so it \
-must be accurate.
+must be accurate."""
 
-COVER LETTER (only if asked for). 180-250 words, 3-4 short paragraphs. \
+# Sent only when a letter is asked for: no reason to pay for it otherwise.
+COVER_RULES = """
+
+COVER LETTER. 180-250 words, 3-4 short paragraphs. \
 Its facts come from two places only: the master resume, and the \
 <cover_letter_brief> if one is given. The brief adds what a resume cannot \
 hold — availability, what the candidate is looking for, motivation — and \
@@ -166,6 +174,10 @@ Follow the conventions of the output language — a German Anschreiben opens \
 closes "Mit freundlichen Grüßen"; English opens "Dear Hiring Team," (or the \
 person's name) and closes "Kind regards,". Do not write a subject line, a \
 date or an address block; those are laid out around your text."""
+
+
+def system_prompt(cover_letter: bool) -> str:
+    return SYSTEM + (COVER_RULES if cover_letter else "")
 
 PROMPT = """<master_resume>
 {resume}
@@ -225,13 +237,40 @@ class TailoredProject(BaseModel):
     )
 
 
+class TailoringReply(BaseModel):
+    """What the model is asked for: only what changes from job to job.
+
+    Skills are not asked for: they print in the master's own order, so
+    writing them back would only cost tokens.
+    """
+
+    summary: str = Field(
+        default="", description="2-3 sentences for the top of the resume, aimed at this posting")
+    roles: list[TailoredRole]
+    projects: list[TailoredProject] = Field(
+        default_factory=list,
+        description="Every project the master lists, most relevant to this posting first")
+    cover_letter: str = Field(default="", description="Cover letter, or empty if not requested")
+    suggested_skills: list[skills_mod.SkillSuggestion] = Field(
+        default_factory=list,
+        description="Skills the posting asks for that the master does not mention")
+    gaps: list[str] = Field(
+        default_factory=list,
+        description="What the posting wants that the master resume does not support")
+
+
 class Tailoring(BaseModel):
     # Optional so that tailorings saved while the layout had none still load;
     # they print the master's own.
     summary: str = Field(
         default="", description="2-3 sentences for the top of the resume, aimed at this posting")
     roles: list[TailoredRole]
-    selected_skills: list[str] = Field(description="Relevant skills, most relevant first")
+    # Filled from the master by `complete_from_master`, in its own order.
+    selected_skills: list[str] = Field(
+        default_factory=list, description="Relevant skills, most relevant first")
+    # What the model found the posting wants and the master lacks. Offered
+    # under Add skills; never printed unless the candidate picks one.
+    suggested_skills: list[skills_mod.SkillSuggestion] = Field(default_factory=list)
     cover_letter: str = Field(default="", description="Cover letter, or empty if not requested")
     projects: list[TailoredProject] = Field(
         default_factory=list,
@@ -467,12 +506,12 @@ def complete_from_master(resume: Resume, tailoring: Tailoring) -> Tailoring:
     # `projects` already carries in full.
     tailoring.selected_projects = []
 
-    listed = {s.strip().lower() for s in tailoring.selected_skills if s}
-    tailoring.selected_skills = list(tailoring.selected_skills) + [
+    # Every skill, in the master's own order (confirmed extras last, in a
+    # group of their own): the candidate chose that order, not the model.
+    tailoring.selected_skills = [
         keyword
         for group in resume.skills
         for keyword in (group.get("keywords") or [])
-        if str(keyword).strip().lower() not in listed
     ]
     return tailoring
 
@@ -481,11 +520,30 @@ def tailor_one(
     backend, resume: Resume, row, cover_letter: bool = True, language: str = "en",
     brief: str = "", writing=None, extra_skills=(),
 ) -> Tailoring:
-    return complete_from_master(resume, backend.complete(
-        SYSTEM,
+    reply = backend.complete(
+        system_prompt(cover_letter),
         build_prompt(resume, row, cover_letter, language, brief, writing, extra_skills),
-        Tailoring, max_tokens=8000,
-    ))
+        TailoringReply, max_tokens=8000,
+    )
+    tailoring = Tailoring(**reply.model_dump())
+    tailoring.suggested_skills = _really_missing(resume, tailoring.suggested_skills)
+    return complete_from_master(resume, tailoring)
+
+
+def _really_missing(resume: Resume, found) -> list:
+    """The model's suggestions the resume does not already have, once each."""
+    text, seen, out = resume.full_text(), set(), []
+    for suggestion in found:
+        name = " ".join(clean_text(suggestion.name).split())
+        key = name.casefold()
+        if (not name or len(name) > skills_mod.MAX_SKILL_CHARS or key in seen
+                or skills_mod.mentions(text, name)):
+            continue
+        seen.add(key)
+        importance = suggestion.importance if suggestion.importance in (
+            "required", "preferred") else "preferred"
+        out.append(suggestion.model_copy(update={"name": name, "importance": importance}))
+    return out[:skills_mod.MAX_SUGGESTIONS]
 
 
 class CoverLetterOnly(BaseModel):
@@ -511,7 +569,7 @@ def regenerate_cover_letter(
         if current.strip() else ""
     )
     result = backend.complete(
-        SYSTEM,
+        system_prompt(True),
         build_prompt(resume, row, True, language, brief, writing, extra_skills)
         + "\n\nWrite ONLY the cover letter this time — no resume bullets."
         + extra + current_block,
@@ -803,6 +861,14 @@ def load_states(directory: Path) -> list[tuple[Tailoring, str]]:
         except (json.JSONDecodeError, KeyError, ValueError) as exc:
             log.warning("%s is unreadable: %s", state, exc)
     return sorted(out, key=lambda item: item[1] == shown)
+
+
+def saved_suggestions(directory: Path, language: str) -> list:
+    """The skills the model found missing when it tailored this language."""
+    for tailoring, made_in in load_states(directory):
+        if made_in == language:
+            return list(tailoring.suggested_skills)
+    return []
 
 
 def saved_extra_skills(directory: Path, language: str) -> list[str]:

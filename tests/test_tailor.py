@@ -315,9 +315,13 @@ def test_the_cover_letter_html_carries_a_letterhead(tmp_path, master):
 
 
 def test_the_prompt_asks_for_a_complete_letter(master):
-    prompt = tailor.SYSTEM
+    prompt = tailor.system_prompt(cover_letter=True)
     assert "salutation" in prompt
     assert "sign-off" in prompt
+
+
+def test_the_letter_rules_are_sent_only_with_a_letter():
+    assert "salutation" not in tailor.system_prompt(cover_letter=False)
 
 
 # --- the LaTeX resume -----------------------------------------------------
@@ -497,9 +501,10 @@ def test_unselected_skills_come_back(master):
     assert result.selected_skills == ["Python"]
 
 
-def test_a_skill_the_model_ranked_is_not_duplicated(master):
-    result = tailor.complete_from_master(master, _tailoring(selected_skills=["python"]))
-    assert result.selected_skills == ["python"]
+def test_skills_print_in_the_masters_order_whatever_the_model_said(master):
+    result = tailor.complete_from_master(
+        master, _tailoring(selected_skills=["python", "Cobol"]))
+    assert result.selected_skills == ["Python"]
 
 
 def test_the_deprecated_project_selection_cannot_narrow_the_master(tmp_path):
@@ -613,17 +618,16 @@ class RecordingBackend:
         })
         if schema is tailor.CoverLetterOnly:
             return tailor.CoverLetterOnly(cover_letter="Dear Hiring Team,\n\nHello.")
-        return tailor.Tailoring(
+        return tailor.TailoringReply(
             roles=[tailor.TailoredRole(
                 role_index=0,
                 bullets=[tailor.TailoredBullet(source_index=0, text="Built a ledger in Python.")],
             )],
-            selected_skills=["Python"],
             cover_letter="Dear Hiring Team,\n\nHello.",
         )
 
 
-def _assert_fact_and_structure_rules(text: str):
+def _assert_fact_and_structure_rules(text: str, letter: bool = True):
     assert "THE ONE RULE:" in text
     assert (
         "you may only select, reorder and rephrase material that is "
@@ -631,6 +635,9 @@ def _assert_fact_and_structure_rules(text: str):
     )
     assert "you may drop a number, never change one" in text
     assert "Keep every bullet to one or two lines" in text
+    if not letter:
+        assert "salutation" not in text
+        return
     assert "180-250 words, 3-4 short paragraphs" in text
     assert (
         "Its facts come from two places only: the master resume, and the "
@@ -643,7 +650,7 @@ def _assert_fact_and_structure_rules(text: str):
 
 
 def test_system_contains_only_truth_and_structure_rules():
-    _assert_fact_and_structure_rules(tailor.SYSTEM)
+    _assert_fact_and_structure_rules(tailor.system_prompt(cover_letter=True))
     for marker in _STYLE_MARKERS:
         assert marker not in tailor.SYSTEM
 
@@ -690,7 +697,7 @@ def test_tailor_one_and_regenerate_cover_letter_for_natural_tone(master):
 
     tailor.tailor_one(backend, master, row(), cover_letter=False, writing=settings)
     resume_sent = backend.calls[-1]["system"] + "\n\n" + backend.calls[-1]["prompt"]
-    _assert_fact_and_structure_rules(resume_sent)
+    _assert_fact_and_structure_rules(resume_sent, letter=False)
     assert writing.DEFAULT_RULES in resume_sent
     assert writing.COVER_LETTER_RULES not in resume_sent
     assert "I am writing to apply" not in resume_sent
@@ -732,9 +739,9 @@ def test_tailor_one_and_regenerate_cover_letter_for_none_tone(master):
     tailor.regenerate_cover_letter(backend, master, row(), writing=settings)
     assert len(backend.calls) == 3
 
-    for call in backend.calls:
+    for n, call in enumerate(backend.calls):
         sent = call["system"] + "\n\n" + call["prompt"]
-        _assert_fact_and_structure_rules(sent)
+        _assert_fact_and_structure_rules(sent, letter=n != 1)  # the second has none
         assert "<writing_instructions>" not in sent
         assert writing.DEFAULT_RULES not in sent
         assert writing.COVER_LETTER_RULES not in sent
@@ -797,3 +804,24 @@ def test_the_prompt_asks_for_a_summary_and_shows_the_masters(tmp_path):
         "work": [{"name": "Acme", "position": "Eng", "highlights": ["A."]}]}), encoding="utf-8")
     assert "Write a `summary`" in tailor.SYSTEM
     assert "Builds engines." in tailor._resume_for_prompt(resume_mod.load(path))
+
+
+class SuggestingBackend:
+    def complete(self, system, prompt, schema, max_tokens=None):
+        self.schema = schema
+        return tailor.TailoringReply(roles=[], suggested_skills=[
+            {"name": "Kubernetes", "importance": "required", "closest": "Docker"},
+            {"name": " kubernetes ", "importance": "required"},     # again
+            {"name": "Python", "importance": "required"},          # in the resume
+            {"name": "Terraform", "importance": "must have"},      # odd importance
+        ])
+
+
+def test_the_model_suggests_skills_the_resume_lacks_and_no_skill_list(master):
+    backend = SuggestingBackend()
+    result = tailor.tailor_one(backend, master, row(), cover_letter=False)
+    assert "selected_skills" not in backend.schema.model_fields
+    assert [(s.name, s.importance, s.closest) for s in result.suggested_skills] == [
+        ("Kubernetes", "required", "Docker"), ("Terraform", "preferred", "")]
+    # Suggested is not printed: the skills are the master's, in its order.
+    assert result.selected_skills == ["Python"]
