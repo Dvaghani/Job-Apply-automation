@@ -287,6 +287,8 @@
     <a href="#model">AI model</a>
     <a href="#search">Job search</a>
     <a href="#filters">Filters</a>
+    <a href="#resume">Resume</a>
+    <a href="#applying">Applying</a>
   </nav>
   <p class="muted small" style="margin:-8px 0 22px">Writing style applies to the next
     letter or resume, job search and filters to the next Ingest. The AI model section
@@ -433,6 +435,26 @@
       reject is money saved. Leave a filter empty to skip it.</p>
     <div class="fields">
       {% for s in groups['Filters'] %}{{ render_field(s) }}{% endfor %}
+    </div>
+  </section>
+
+  <!-- How a tailored resume looks -->
+  <section class="section" tabindex="-1" id="resume">
+    <h2>Resume</h2>
+    <div class="fields">
+      {% for s in groups['Resume'] %}{{ render_field(s) }}{% endfor %}
+    </div>
+  </section>
+
+  <!-- Applying to approved jobs -->
+  <section class="section" tabindex="-1" id="applying">
+    <h2>Applying</h2>
+    <p class="desc">How <b>Apply</b> on the dashboard fills and sends forms. It uses its
+      own browser, which stays signed in: open it from the dashboard to sign in to a
+      portal once. It never types a password, never solves a CAPTCHA, and leaves
+      LinkedIn, Indeed and Glassdoor to you, because they forbid applying by a program.</p>
+    <div class="fields">
+      {% for s in groups['Applying'] %}{{ render_field(s) }}{% endfor %}
     </div>
   </section>
 

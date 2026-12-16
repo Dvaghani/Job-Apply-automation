@@ -19,6 +19,7 @@ so these routes authenticate with a bearer token instead.
 
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 from pathlib import Path
@@ -119,6 +120,7 @@ def job_summary(row) -> dict:
         "location": row["location"],
         "url": row["url"],
         "found_on": found_on(row),
+        "apply": apply_summary(row),
         "score": row["score"],
         "reason": row["score_reason"],
         "tailored": bool(row["tailored_at"]),
@@ -127,6 +129,23 @@ def job_summary(row) -> dict:
         # file-upload dialog when the autofill misses.
         "folder": str(job_folder(row).resolve()) if job_folder(row) else None,
         "documents": [d["name"] for d in documents_for(row)],
+    }
+
+
+def apply_summary(row) -> dict:
+    """How applying to a job went: its state, what stopped it, its answers."""
+    keys = row.keys()
+
+    def loaded(name, empty):
+        try:
+            return json.loads(row[name]) if name in keys and row[name] else empty
+        except ValueError:
+            return empty
+
+    return {
+        "state": row["apply_state"] if "apply_state" in keys else None,
+        "issues": loaded("apply_note", []),
+        "answers": loaded("apply_answers", {}),
     }
 
 

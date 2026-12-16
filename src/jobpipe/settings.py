@@ -159,6 +159,54 @@ SETTINGS: list[Setting] = [
         default=DEFAULT_STYLE,
     ),
 
+    # -- applying to approved jobs ----------------------------------------
+    Setting(
+        ("apply", "send"), "Send applications by itself", "bool", "Applying",
+        "On: when a form is filled and nothing needs you, Apply presses Submit. "
+        "Off: it stops just before, and you press Send on the dashboard.",
+        default="false",
+    ),
+    Setting(
+        ("apply", "check_drafts"), "Check AI-written answers first", "bool", "Applying",
+        "Answers the AI wrote to open questions wait for you before the form is sent.",
+        default="true",
+    ),
+    Setting(
+        ("apply", "watch_first"), "Watch the first applications", "int", "Applying",
+        "Until this many have been sent, the browser window is shown and nothing "
+        "is sent by itself, whatever the switch above says.",
+        minimum=0, maximum=100, default="3",
+    ),
+    Setting(
+        ("apply", "watch_always"), "Watch every application", "bool", "Applying",
+        "Always show the window and stop before Submit, as for the first ones.",
+        default="false",
+    ),
+    Setting(
+        ("apply", "daily_limit"), "At most per day", "int", "Applying",
+        "Applications sent per day, all portals together.",
+        minimum=1, maximum=500, default="30",
+    ),
+    Setting(
+        ("apply", "pause_seconds"), "Pause between applications (seconds)", "int", "Applying",
+        "Portals notice a burst of applications.", minimum=0, maximum=3600, default="60",
+    ),
+    Setting(
+        ("apply", "browser"), "Browser", "choice", "Applying",
+        "Which browser jobpipe's window is. Each keeps its own sign-ins. Firefox "
+        "and WebKit are Playwright's own builds: install one with "
+        "`.venv/bin/python -m playwright install firefox`.",
+        choices=(("chromium", "Chromium"), ("chrome", "Google Chrome (installed)"),
+                 ("msedge", "Microsoft Edge (installed)"), ("firefox", "Firefox"),
+                 ("webkit", "WebKit (Safari's engine)")),
+        default="chromium",
+    ),
+    Setting(
+        ("apply", "show_browser"), "Show the browser window", "bool", "Applying",
+        "Off runs it out of sight. Some portals refuse a hidden browser.",
+        default="true",
+    ),
+
     # -- a switch per source ---------------------------------------------
     # Apart from the sources themselves, so that switching one off and on
     # again loses nothing. The MCP source keeps its own `enabled`.
@@ -364,7 +412,7 @@ SOURCES: list[Source] = [
            "with (Apify) or your own MCP server."),
 ]
 
-GROUP_ORDER = ["Model", "Review", "Resume", *(s.group for s in SOURCES), "Filters"]
+GROUP_ORDER = ["Model", "Review", "Resume", "Applying", *(s.group for s in SOURCES), "Filters"]
 
 
 class SettingsError(RuntimeError):

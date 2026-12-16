@@ -508,3 +508,32 @@ def test_naming_a_job_explicitly_is_enough(setup, monkeypatch):
     main(["-c", tmp_config(config), "untailor", jobs["rejected"], "--yes"])
     assert db.get(conn, jobs["rejected"])["tailored_at"] is None
     assert db.get(conn, jobs["approved"])["tailored_at"] is not None
+
+
+def test_automatic_writes_each_job_in_its_postings_language(setup, monkeypatch):
+    from jobpipe import translate
+
+    config, conn, english = setup
+    german = Job(source="greenhouse", source_id="2", company="Initech", title="Entwickler (m/w/d)",
+                 url="https://x/2", description=(
+                     "Wir suchen dich für unser Team. Deine Aufgaben sind die Entwicklung "
+                     "von Diensten mit Python, und du bist bei uns für die Qualität zuständig."))
+    db.upsert_job(conn, german)
+    db.set_status(conn, german.fingerprint(), STATUS_APPROVED)
+    conn.commit()
+    asked = {}
+
+    def tailor_one(backend, resume, row, cover, language, *rest):
+        asked[row["company"]] = language
+        return HONEST.model_copy(deep=True)
+
+    loads = []
+    monkeypatch.setattr(tailor, "tailor_one", tailor_one)
+    monkeypatch.setattr(tailor.llm, "build", lambda cfg: _FakeBackend())
+    monkeypatch.setattr(translate, "ensure_master",
+                        lambda cfg, language, backend: loads.append(language) or cfg.resume_path)
+
+    result = tailor.run(config, conn, [english, german.fingerprint()], language="auto")
+    assert result["tailored"] == 2
+    assert asked == {"Globex": "en", "Initech": "de"}
+    assert loads == ["en", "de"]  # each master loaded once

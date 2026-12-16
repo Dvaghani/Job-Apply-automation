@@ -223,6 +223,31 @@ def cmd_apply(config, args) -> int:
     return 0
 
 
+def cmd_autoapply(config, args) -> int:
+    from . import autoapply
+
+    conn = db.connect(config.db_path)
+    try:
+        counts = autoapply.run(config, conn, args.job or None,
+                               send=True if args.send else None, limit=args.limit)
+    except autoapply.BrowserError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(", ".join(f"{n} {state.replace('_', ' ')}" for state, n in counts.items()))
+    return 0
+
+
+def cmd_browser(config, args) -> int:
+    from . import autoapply
+
+    try:
+        autoapply.open_for_you(config, args.url or "")
+    except autoapply.BrowserError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _serve(config, args, path: str, banner: str) -> int:
     url = f"http://{args.host}:{args.port}{path}"
     print(f"{banner}: {url}")
@@ -409,8 +434,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit non-zero if any claim fails verification",
     )
     p_tailor.add_argument(
-        "--language", default=None, choices=["en", "de"],
-        help="output language (default: `language` in config.yaml). "
+        "--language", default=None, choices=["auto", "en", "de"],
+        help="output language (default: `language` in config.yaml); auto "
+             "writes each job in its posting's language. "
              "German needs a German master resume — see resume_paths.",
     )
 
@@ -475,6 +501,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--mark-applied", action="store_true",
         help="mark the job applied afterwards (only do this once you have submitted)",
     )
+
+    p_auto = sub.add_parser(
+        "autoapply",
+        help="fill approved jobs' forms page by page and send them (see `apply:` settings)",
+    )
+    p_auto.add_argument("job", nargs="*", help="job fingerprints; omit for every approved job")
+    p_auto.add_argument("--send", action="store_true",
+                        help="send these now, even while sending by itself is off")
+    p_auto.add_argument("--limit", type=int, default=None, help="at most this many jobs")
+
+    p_browser = sub.add_parser(
+        "browser", help="open jobpipe's own browser to sign in to job portals")
+    p_browser.add_argument("url", nargs="?", default=None, help="a page to open")
 
     p_untailor = sub.add_parser(
         "untailor",
@@ -545,6 +584,8 @@ COMMANDS = {
     "add": cmd_add,
     "enrich": cmd_enrich,
     "apply": cmd_apply,
+    "autoapply": cmd_autoapply,
+    "browser": cmd_browser,
     "rerender": cmd_rerender,
     "untailor": cmd_untailor,
     "run": cmd_run,

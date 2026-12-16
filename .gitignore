@@ -56,3 +56,6 @@ my_signature_cert.pem
 jobs.db.before-reset-*
 # A cleared profile, kept in case it is wanted back.
 profile-removed-*/
+
+# jobpipe's own browser: your portal sign-ins live here
+browser-profile/

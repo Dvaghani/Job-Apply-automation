@@ -109,7 +109,24 @@
   .skills li small{display:block;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
   .skills .need{margin-left:auto;flex:none;font-size:12px;color:var(--muted);font-weight:600}
   .skills .need.required{color:var(--accent)}
-  .skills .by-ai{font-size:11px;font-weight:600;color:var(--accent);border:1px solid currentColor;border-radius:4px;padding:0 4px;margin-left:4px}
+  .applying{margin:8px 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fafbfd}
+  .applying ul{margin:6px 0 0;padding-left:18px;font-size:13px}
+  .apply-state{font-size:12px;font-weight:700;padding:2px 8px;border-radius:99px;background:#eef1f7}
+  .apply-state.ok{background:#dcfae6;color:#067647}
+  .apply-state.ready{background:#e5edff;color:#1d4ed8}
+  .apply-state.need{background:#fde7e5;color:#b42318}
+  .answers{display:grid;gap:8px;margin-top:8px}
+  .ask{display:grid;gap:10px}
+  .ask label{display:grid;gap:4px;font-weight:600;font-size:13px}
+  .ask select,.ask textarea{font:inherit;font-weight:400;padding:6px 8px;border:1px solid var(--line);border-radius:6px}
+  .ask .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  #ask-result{display:grid;gap:8px}
+  #ask-result[hidden]{display:none}
+  .answers label{display:grid;gap:4px;font-size:13px;font-weight:600}
+  .answers textarea{font:inherit;font-weight:400;padding:6px 8px;border:1px solid var(--line);border-radius:6px}
+  .answers .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .answers .remember{display:flex;flex-direction:row;align-items:center;gap:6px;font-weight:500}
+  .applying .by-ai,.skills .by-ai{font-size:11px;font-weight:600;color:var(--accent);border:1px solid currentColor;border-radius:4px;padding:0 4px;margin-left:4px}
   .skills .found{margin-top:22px}
   .skills .own .row{flex-wrap:nowrap}
   .skills .own input{flex:1;min-width:0}
@@ -171,6 +188,7 @@
       <div class="opts">
         <label>Language
           <select id="tailor-language">
+            <option value="auto">Automatic (the posting's language)</option>
             <option value="en">English</option>
             <option value="de">Deutsch</option>
           </select></label>
@@ -178,6 +196,14 @@
         <label><input type="checkbox" id="tailor-strict"> Strict</label>
       </div>
       <button class="act" data-cmd="tailor">Tailor approved</button>
+    </div>
+    <div class="action">
+      <h3>Apply</h3><p>{{ commands['autoapply'].blurb }}
+        <a href="/settings#applying">Applying settings</a></p>
+      <div class="row">
+        <button class="yes act" data-cmd="autoapply">Apply to approved</button>
+        <button class="act" data-cmd="browser" title="{{ commands['browser'].blurb }}">Open jobpipe's browser</button>
+      </div>
     </div>
     <div class="action">
       <h3>Full Adzuna text</h3><p>{{ commands['enrich'].blurb }}</p>
@@ -216,6 +242,24 @@
     It cannot submit — you read every field and click Submit yourself.
     If a portal wants an account first, sign in there, then press
     <b>Fill this page</b> in the output bar. Passwords are never typed for you.</p>
+
+  <h2>Answer a form question</h2>
+  <form class="card ask" id="ask-form" autocomplete="off">
+    <p class="muted small">Applying yourself, in any browser? Copy a question from the form,
+      pick the job, and get an answer from your resume and that posting to paste back.</p>
+    <label>Job <select id="ask-job" required><option value="">Loading…</option></select></label>
+    <label>Question <textarea id="ask-q" rows="2" required
+      placeholder="Why do you want to work for us?"></textarea></label>
+    <div class="row"><button type="submit" class="yes" id="ask-go">Answer</button>
+      <span class="muted small" id="ask-note" role="status"></span></div>
+    <div id="ask-result" hidden>
+      <textarea id="ask-answer" rows="5" aria-label="Answer"></textarea>
+      <div class="row">
+        <button type="button" id="ask-copy">Copy</button>
+        <button type="button" id="ask-keep">Save for other forms</button>
+      </div>
+    </div>
+  </form>
 
   <h2>Add a job by hand</h2>
   <form class="card add" id="add-form" autocomplete="off">
@@ -381,6 +425,114 @@
     return state.approved.filter(function (j) { return j.fingerprint === fp; })[0];
   }
 
+  // -- applying ------------------------------------------------------------
+
+  var APPLY_STATE = {
+    sent: ["Sent", "ok"], ready: ["Ready to send", "ready"],
+    needs_you: ["Needs you", "need"], manual: ["Apply yourself", "need"]
+  };
+
+  function applyBlock(j) {
+    var a = j.apply || {};
+    if (!a.state) { return ""; }
+    var label = APPLY_STATE[a.state] || [a.state, ""];
+    var issues = (a.issues || []).map(function (i) {
+      return "<li>" + esc(i.text) + "</li>";
+    }).join("");
+    var asked = {};
+    (a.issues || []).forEach(function (i) {
+      (i.questions || []).forEach(function (q) { asked[q] = true; });
+    });
+    var questions = Object.keys(asked);
+    var form = questions.length ? '<form class="answers" data-job="' + esc(j.fingerprint) + '">' +
+      questions.map(function (q) {
+        var given = (a.answers || {})[q] || {};
+        return "<label><span>" + esc(q) +
+          (given.by === "ai" ? ' <span class="by-ai">AI draft</span>' : "") + "</span>" +
+          '<textarea data-q="' + esc(q) + '" rows="3">' + esc(given.answer || "") + "</textarea></label>";
+      }).join("") +
+      '<div class="row"><label class="remember"><input type="checkbox" checked> ' +
+      "Use these answers on other forms too</label>" +
+      '<button type="submit" class="small">Save answers</button>' +
+      '<span class="muted small" role="status"></span></div></form>' : "";
+    return '<div class="applying"><span class="apply-state ' + label[1] + '">' + label[0] + "</span>" +
+      (issues ? "<ul>" + issues + "</ul>" : "") + form + "</div>";
+  }
+
+  function applyButtons(j) {
+    var a = j.apply || {}, fp = esc(j.fingerprint), out = "";
+    if (a.state === "sent") { return ""; }
+    if (a.state === "ready") {
+      out += '<button class="act yes small" data-cmd="autoapply" data-send="1" data-job="' + fp +
+             '">Send now</button>';
+    }
+    if (a.state !== "manual") {
+      out += '<button class="act' + (a.state ? "" : " yes") + ' small" data-cmd="autoapply" data-job="' +
+             fp + '">' + (a.state ? "Apply again" : "Apply") + "</button>";
+    }
+    if ((a.issues || []).some(function (i) { return i.kind === "login" || i.kind === "captcha"; })) {
+      out += '<button class="act small" data-cmd="browser">Open jobpipe\'s browser</button>';
+    }
+    return out;
+  }
+
+  document.addEventListener("submit", function (ev) {
+    var form = ev.target.closest("form.answers");
+    if (!form) { return; }
+    ev.preventDefault();
+    var answers = {};
+    form.querySelectorAll("textarea[data-q]").forEach(function (t) {
+      if (t.value.trim()) { answers[t.dataset.q] = t.value.trim(); }
+    });
+    var status = form.querySelector("[role=status]");
+    post("/api/apply/" + form.dataset.job + "/answers", {
+      answers: answers, remember: form.querySelector(".remember input").checked
+    }).then(function (d) {
+      state.approved = d.approved;
+      renderApproved();
+    }).catch(function (e) { status.textContent = "Not saved: " + e.message; });
+  });
+
+  // -- answering one question ----------------------------------------------
+
+  (function () {
+    var form = document.getElementById("ask-form");
+    if (!form) { return; }
+    var pick = document.getElementById("ask-job"), q = document.getElementById("ask-q");
+    var note = document.getElementById("ask-note"), go = document.getElementById("ask-go");
+    var result = document.getElementById("ask-result"), answer = document.getElementById("ask-answer");
+    fetch("/api/answer/jobs").then(function (r) { return r.json(); }).then(function (d) {
+      pick.innerHTML = d.jobs.length
+        ? d.jobs.map(function (j) {
+            return '<option value="' + esc(j.fingerprint) + '">' + esc(j.title) +
+                   (j.company ? " at " + esc(j.company) : "") + "</option>";
+          }).join("")
+        : '<option value="">No tailored jobs yet</option>';
+    });
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      go.disabled = true;
+      note.textContent = "Writing…";
+      post("/api/answer", { fingerprint: pick.value, question: q.value }).then(function (d) {
+        note.textContent = d.note || "";
+        answer.value = d.answer || "";
+        result.hidden = !d.answer;
+      }).catch(function (e) { note.textContent = e.message; })
+        .then(function () { go.disabled = false; });
+    });
+    document.getElementById("ask-copy").addEventListener("click", function () {
+      answer.select();
+      (navigator.clipboard ? navigator.clipboard.writeText(answer.value) : Promise.reject())
+        .then(function () { note.textContent = "Copied."; },
+              function () { document.execCommand("copy"); note.textContent = "Copied."; });
+    });
+    document.getElementById("ask-keep").addEventListener("click", function () {
+      post("/api/answer/remember", { question: q.value, answer: answer.value })
+        .then(function () { note.textContent = "Saved: Apply fills this question by itself from now on."; })
+        .catch(function (e) { note.textContent = e.message; });
+    });
+  })();
+
   function renderApproved() {
     var box = document.getElementById("approved");
     if (!state.approved.length) {
@@ -419,7 +571,7 @@
           (j.reason ? '<div class="why">' + esc(j.reason) + "</div>"
                     : '<div class="why muted">Not scored yet — press Score.</div>') +
           (docs ? '<div class="docs">' + docs + "</div>" : "") +
-          where +
+          where + applyBlock(j) +
           '<div class="acts">' +
             '<button class="act small" data-cmd="score" data-job="' + fp + '">Score</button>' +
             '<button class="act small" data-cmd="tailor" data-job="' + fp + '">' +
@@ -432,7 +584,8 @@
             '<a class="btn small" href="/cover/' + fp + '">' +
               ((j.documents || []).indexOf("cover.pdf") >= 0 ? "Edit cover letter" : "Write cover letter") +
               '</a>' +
-            '<button class="act yes small" data-cmd="apply" data-job="' + fp + '">Open &amp; fill form</button>' +
+            applyButtons(j) +
+            '<button class="act small" data-cmd="apply" data-job="' + fp + '">Open &amp; fill form</button>' +
             '<button class="decide small" data-action="applied" data-job="' + fp + '">Mark applied</button>' +
             '<button class="decide small" data-action="reject" data-job="' + fp + '">Reject</button>' +
           "</div>" +
@@ -512,7 +665,7 @@
 
   // -- actions ---------------------------------------------------------
 
-  function optionsFor(cmd, job) {
+  function optionsFor(cmd, job, send) {
     var o = {};
     if (job) { o.jobs = [job]; }
     if (cmd === "run") { o.limit = document.getElementById("run-limit").value; }
@@ -528,6 +681,7 @@
       o.language = document.getElementById("tailor-language").value;
     }
     if (cmd === "doctor") { o.probe = document.getElementById("doctor-probe").checked; }
+    if (cmd === "autoapply" && send) { o.send = true; }
     if (cmd === "enrich") { o.limit = document.getElementById("enrich-limit").value; }
     return o;
   }
@@ -552,7 +706,11 @@
           " over the ones you have, including what you edited.")) {
       return;
     }
-    post("/api/run", { command: cmd, options: optionsFor(cmd, job) })
+    if (cmd === "autoapply" && btn.dataset.send &&
+        !confirm("Send this application now? It cannot be taken back.")) {
+      return;
+    }
+    post("/api/run", { command: cmd, options: optionsFor(cmd, job, !!btn.dataset.send) })
       .then(function (d) { attach(d.task, true); })
       .catch(function (e) { errBox.textContent = e.message; });
   });

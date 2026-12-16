@@ -430,3 +430,49 @@ def test_add_skills_offers_the_ais_suggestions_first(job):
         ("Kubernetes", "ai"), ("docker", "ai")]
     german = job.client.get(f"/api/skills/{job.fp}?language=de").get_json()["suggestions"]
     assert [(s["name"], s["source"]) for s in german] == [("Docker", "list")]
+
+
+# -- applying from the dashboard ------------------------------------------------
+
+@pytest.fixture
+def bank(job, tmp_path):
+    path = tmp_path / "applicant.yaml"
+    path.write_text("# mine\nanswers:\n  notice period: Two weeks  # kept\n", encoding="utf-8")
+    job.config.applicant_path = str(path)  # never the real one
+    return path
+
+
+def test_a_copied_question_is_answered_for_the_picked_job(job, bank, monkeypatch):
+    from jobpipe import onboarding
+
+    class Writer:
+        def complete(self, system, prompt, schema, max_tokens=None):
+            assert "Globex" in prompt and "Docker" in prompt  # that posting
+            return schema(answers=[{"question": "Why us?", "answer": "Your stack is mine."}])
+
+    monkeypatch.setattr(onboarding, "backend_for", lambda config, wanted: (Writer(), "fake"))
+    jobs = job.client.get("/api/answer/jobs").get_json()["jobs"]
+    assert [j["fingerprint"] for j in jobs] == [job.fp]
+    reply = job.client.post("/api/answer", json={"fingerprint": job.fp, "question": "Why us?"})
+    assert reply.get_json()["answer"] == "Your stack is mine."
+
+    # Saved answers come first, and what only you know is never written.
+    saved = job.client.post("/api/answer", json={"fingerprint": job.fp,
+                                                 "question": "What is your notice period?"})
+    assert saved.get_json()["answer"] == "Two weeks"
+    salary = job.client.post("/api/answer", json={"fingerprint": job.fp,
+                                                  "question": "Gehaltsvorstellung?"})
+    assert salary.get_json()["answer"] == ""
+
+
+def test_answers_are_kept_for_the_job_and_for_other_forms(job, bank):
+    from jobpipe.applicant import load as load_applicant
+
+    reply = job.client.post(f"/api/apply/{job.fp}/answers", json={
+        "answers": {"Why us?": "Your stack.", "Empty?": "  "}, "remember": True})
+    assert reply.status_code == 200
+    assert db.apply_answers(db.get(job.conn, job.fp)) == {"Why us?": "Your stack."}
+    assert load_applicant(bank).answer_for("Why us?") == "Your stack."
+    assert "# mine" in bank.read_text(encoding="utf-8")  # comments survive
+    assert job.client.post(f"/api/apply/{job.fp}/answers",
+                           json={"answers": ["no"]}).status_code == 400

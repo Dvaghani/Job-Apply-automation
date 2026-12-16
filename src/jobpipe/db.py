@@ -45,7 +45,11 @@ CREATE TABLE IF NOT EXISTS jobs (
     output_dir    TEXT,
     extra_skills  TEXT,
     skill_suggestions TEXT,
-    board         TEXT
+    board         TEXT,
+    apply_state   TEXT,
+    apply_note    TEXT,
+    apply_answers TEXT,
+    apply_tried_at TEXT
 );
 """
 
@@ -76,6 +80,10 @@ OPTIONAL_COLUMNS = {
     "extra_skills": "TEXT",
     "skill_suggestions": "TEXT",
     "board": "TEXT",
+    "apply_state": "TEXT",
+    "apply_note": "TEXT",
+    "apply_answers": "TEXT",
+    "apply_tried_at": "TEXT",
 }
 
 
@@ -253,6 +261,68 @@ def set_status(conn: sqlite3.Connection, fingerprint: str, status: str) -> None:
         """,
         (status, utcnow(), applied_at, fingerprint),
     )
+
+
+# -- applying ----------------------------------------------------------------
+
+def apply_queue(conn: sqlite3.Connection, fingerprints: list[str] | None = None) -> list:
+    """Approved jobs to apply to, oldest decision first.
+
+    Named jobs are taken as they are, a stopped one included: naming it is
+    asking to try again. Without names, only jobs never tried, or ready.
+    """
+    if fingerprints:
+        marks = ",".join("?" * len(fingerprints))
+        return conn.execute(
+            f"SELECT * FROM jobs WHERE status = ? AND fingerprint IN ({marks})",
+            (STATUS_APPROVED, *fingerprints)).fetchall()
+    return conn.execute(
+        "SELECT * FROM jobs WHERE status = ? AND (apply_state IS NULL OR apply_state = 'ready')"
+        " ORDER BY decided_at", (STATUS_APPROVED,)).fetchall()
+
+
+def sent_today(conn: sqlite3.Connection) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) FROM jobs WHERE apply_state = 'sent' AND date(applied_at) = date('now')"
+    ).fetchone()[0]
+
+
+def sent_ever(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) FROM jobs WHERE apply_state = 'sent'").fetchone()[0]
+
+
+def apply_answers(row) -> dict:
+    """The answers you gave for one job's form, question -> text."""
+    try:
+        saved = json.loads(row["apply_answers"] or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return {q: a["answer"] for q, a in saved.items()
+            if isinstance(a, dict) and a.get("by") == "you" and a.get("answer")}
+
+
+def save_apply(conn: sqlite3.Connection, fingerprint: str, state: str, note: str,
+               answers: dict) -> None:
+    """Record how applying went; a sent job is marked applied."""
+    conn.execute(
+        "UPDATE jobs SET apply_state = ?, apply_note = ?, apply_answers = ?, apply_tried_at = ?"
+        " WHERE fingerprint = ?",
+        (state, note, json.dumps(answers, ensure_ascii=False), utcnow(), fingerprint))
+    if state == "sent":
+        set_status(conn, fingerprint, STATUS_APPLIED)
+
+
+def give_answers(conn: sqlite3.Connection, fingerprint: str, given: dict) -> None:
+    """Your answers for a job's questions; they win on the next try."""
+    row = get(conn, fingerprint)
+    try:
+        saved = json.loads(row["apply_answers"] or "{}") if row else {}
+    except ValueError:
+        saved = {}
+    for question, answer in given.items():
+        saved[question] = {"answer": answer, "by": "you"}
+    conn.execute("UPDATE jobs SET apply_answers = ? WHERE fingerprint = ?",
+                 (json.dumps(saved, ensure_ascii=False), fingerprint))
 
 
 def clear_tailored(conn: sqlite3.Connection, fingerprint: str) -> None:

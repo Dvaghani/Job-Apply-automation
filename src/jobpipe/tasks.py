@@ -72,7 +72,7 @@ COMMANDS: dict[str, CommandSpec] = {
     "tailor": CommandSpec(
         "tailor", "Tailor", "Write a tailored resume for approved jobs.",
         flags={"no_cover_letter": "--no-cover-letter", "strict": "--strict"},
-        choices={"language": ("--language", ("en", "de"))},
+        choices={"language": ("--language", ("auto", "en", "de"))},
         jobs="optional", costly=True,
     ),
     "enrich": CommandSpec(
@@ -85,6 +85,16 @@ COMMANDS: dict[str, CommandSpec] = {
         "apply", "Open & fill form",
         "Open the posting's form and fill it. Never submits.",
         jobs="one", interactive=True,
+    ),
+    "autoapply": CommandSpec(
+        "autoapply", "Apply",
+        "Fill approved jobs' forms page by page, and send them as the Applying "
+        "settings say. Tailors any not tailored yet.",
+        flags={"send": "--send"}, jobs="optional", costly=True,
+    ),
+    "browser": CommandSpec(
+        "browser", "Open jobpipe's browser",
+        "Sign in to job portals once; jobpipe stays signed in. Close the window when done.",
     ),
     "doctor": CommandSpec(
         "doctor", "Doctor", "Check config, files, backend and sources.",

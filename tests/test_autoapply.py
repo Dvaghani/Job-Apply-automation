@@ -1,0 +1,209 @@
+"""Applying end to end, against small forms served on this machine."""
+
+from __future__ import annotations
+
+import json
+import threading
+from types import SimpleNamespace
+
+import pytest
+from flask import Flask, request
+
+from jobpipe import autoapply, db
+from jobpipe.applicant import Applicant
+from jobpipe.models import STATUS_APPROVED, Job
+
+SENT: list[dict] = []
+
+PAGE = """<!doctype html><html><body>{body}</body></html>"""
+
+
+def make_site() -> Flask:
+    app = Flask(__name__)
+
+    @app.get("/ad")
+    def ad():
+        return PAGE.format(body='<h1>AI Engineer</h1><a href="/apply/1">Jetzt bewerben</a>')
+
+    @app.get("/apply/1")
+    def first():
+        return PAGE.format(body="""
+          <form action="/apply/2" method="get">
+            <label for="fn">First name</label><input id="fn" name="first_name" required>
+            <label for="em">Email</label><input id="em" name="email" type="email" required>
+            <button type="submit">Weiter</button>
+          </form>""")
+
+    @app.get("/apply/2")
+    def second():
+        return PAGE.format(body=f"""
+          <form action="/done" method="post">
+            <input type="hidden" name="first_name" value="{request.args.get('first_name', '')}">
+            <label for="why">Why do you want to work with us on this team?</label>
+            <textarea id="why" name="why" required></textarea>
+            <button type="submit">Bewerbung absenden</button>
+          </form>""")
+
+    @app.post("/done")
+    def done():
+        SENT.append(dict(request.form))
+        return PAGE.format(body="<h1>Vielen Dank für Ihre Bewerbung!</h1>")
+
+    @app.get("/salary")
+    def salary():
+        return PAGE.format(body="""
+          <form action="/done" method="post">
+            <label for="s">Gehaltsvorstellung (brutto pro Jahr)</label><input id="s" name="s" required>
+            <button type="submit">Submit application</button></form>""")
+
+    @app.get("/login")
+    def login():
+        return PAGE.format(body="""<form><label for="u">Email</label><input id="u" name="u">
+          <label for="p">Password</label><input id="p" type="password" name="p">
+          <button>Sign in</button></form>""")
+
+    @app.get("/captcha")
+    def captcha():
+        return PAGE.format(body="""<form><label for="n">Name</label><input id="n" name="first_name">
+          <iframe src="https://www.google.com/recaptcha/api2/anchor" width="300" height="80"></iframe>
+          <button type="submit">Submit</button></form>""")
+
+    return app
+
+
+@pytest.fixture(scope="module")
+def site():
+    from werkzeug.serving import make_server
+
+    server = make_server("127.0.0.1", 0, make_site(), threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+@pytest.fixture
+def browser(tmp_path):
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright
+
+    opts = autoapply.Options(show_browser=False, profile_dir=str(tmp_path / "profile"))
+    with sync_playwright() as p:
+        try:
+            context = autoapply.open_browser(p, opts)
+        except Exception as exc:  # no usable browser here
+            pytest.skip(f"chromium unavailable: {str(exc)[:80]}")
+        yield context
+        context.close()
+
+
+ME = Applicant(fields={"first_name": "Ada", "email": "ada@example.com"})
+
+
+class Writer:
+    """A model that answers every question it is asked."""
+
+    def __init__(self):
+        self.asked = []
+
+    def complete(self, system, prompt, schema, max_tokens=None):
+        questions = [line[2:] for line in prompt.splitlines() if line.startswith("- ")]
+        self.asked += questions
+        return schema(answers=[{"question": q, "answer": "I build ML systems."} for q in questions])
+
+
+def job(url, **extra):
+    return {"url": url, "output_dir": None, "title": "AI Engineer", "company": "Acme",
+            "description": "We build models.", **extra}
+
+
+def go(browser, url, **kwargs):
+    page = browser.new_page()
+    try:
+        return autoapply.apply_one(page, job(url), ME, kwargs.pop("opts", autoapply.Options()),
+                                   **kwargs)
+    finally:
+        page.close()
+
+
+def test_from_the_ad_through_two_pages_to_sent(browser, site):
+    SENT.clear()
+    writer = Writer()
+    out = go(browser, f"{site}/ad", backend=writer, send=True,
+             opts=autoapply.Options(check_drafts=False))
+    assert out.state == autoapply.SENT, out.issues
+    assert SENT == [{"first_name": "Ada", "why": "I build ML systems."}]
+    assert writer.asked == ["Why do you want to work with us on this team?"]
+    assert out.answers["Why do you want to work with us on this team?"]["by"] == "ai"
+
+
+def test_with_sending_off_it_stops_before_submit(browser, site):
+    SENT.clear()
+    out = go(browser, f"{site}/apply/1", backend=Writer(), send=False,
+             opts=autoapply.Options(check_drafts=False))
+    assert out.state == autoapply.READY and SENT == []
+
+
+def test_drafted_answers_wait_for_you_when_asked_to(browser, site):
+    SENT.clear()
+    out = go(browser, f"{site}/apply/1", backend=Writer(), send=True)
+    assert out.state == autoapply.NEEDS_YOU and SENT == []
+    assert out.issues[-1].kind == "answers"
+    assert out.issues[-1].questions == ["Why do you want to work with us on this team?"]
+
+
+def test_your_answer_wins_and_lets_it_through(browser, site):
+    SENT.clear()
+    question = "Why do you want to work with us on this team?"
+    out = go(browser, f"{site}/apply/1", backend=Writer(), send=True,
+             given={question: "Your mission."})
+    assert out.state == autoapply.SENT, out.issues
+    assert SENT[0]["why"] == "Your mission."
+
+
+def test_a_salary_is_never_guessed(browser, site):
+    SENT.clear()
+    writer = Writer()
+    out = go(browser, f"{site}/salary", backend=writer, send=True)
+    assert out.state == autoapply.NEEDS_YOU and SENT == []
+    assert out.issues[0].questions == ["Gehaltsvorstellung (brutto pro Jahr)"]
+    assert writer.asked == []
+
+
+def test_a_login_wall_and_a_captcha_stop_the_job(browser, site):
+    login = go(browser, f"{site}/login", send=True)
+    assert (login.state, login.issues[0].kind) == (autoapply.NEEDS_YOU, "login")
+    captcha = go(browser, f"{site}/captcha", send=True)
+    assert (captcha.state, captcha.issues[0].kind) == (autoapply.NEEDS_YOU, "captcha")
+
+
+@pytest.mark.parametrize("url", ["https://de.indeed.com/viewjob?jk=1",
+                                 "https://www.linkedin.com/jobs/view/1"])
+def test_sites_that_forbid_it_are_left_to_you(url):
+    out = autoapply.apply_one(None, job(url), ME, autoapply.Options(), send=True)
+    assert out.state == autoapply.MANUAL
+
+
+def test_settings_come_from_the_apply_block():
+    config = SimpleNamespace(raw={"apply": {"send": True, "daily_limit": "999", "watch_first": 0}})
+    opts = autoapply.options(config)
+    assert opts.send and opts.daily_limit == 500 and opts.watch_first == 0
+    assert autoapply.options(SimpleNamespace(raw={})) == autoapply.Options()
+
+
+def test_the_record_of_a_try(tmp_path):
+    conn = db.connect(tmp_path / "jobs.db")
+    posting = Job(source="m", source_id="1", company="Acme", title="Eng", url="https://x/1")
+    fp = posting.fingerprint()
+    db.upsert_job(conn, posting)
+    db.set_status(conn, fp, STATUS_APPROVED)
+    assert [r["fingerprint"] for r in db.apply_queue(conn)] == [fp]
+    db.save_apply(conn, fp, "needs_you", "[]", {"Q?": {"answer": "", "by": "you"}})
+    assert db.apply_queue(conn) == []                 # stopped: not retried by itself
+    assert len(db.apply_queue(conn, [fp])) == 1       # named: tried again
+    db.give_answers(conn, fp, {"Q?": "Yes."})
+    assert db.apply_answers(db.get(conn, fp)) == {"Q?": "Yes."}
+    db.save_apply(conn, fp, "sent", "[]", {})
+    row = db.get(conn, fp)
+    assert row["status"] == "applied" and db.sent_ever(conn) == 1 and db.sent_today(conn) == 1
+    assert json.loads(row["apply_answers"]) == {}

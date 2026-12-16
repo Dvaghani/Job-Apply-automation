@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from jobpipe import doctor, settings
+from jobpipe import autoapply, doctor, settings
 from jobpipe.config import DEFAULT_AGY_MODEL, load_config, source_on
 from jobpipe.settings import CLEAR, SettingsError
 from jobpipe.sources import mcp
@@ -673,6 +673,9 @@ def test_every_absent_setting_shows_what_the_pipeline_uses(config):
         "agy_model": loaded.agy_model, "model": loaded.model,
         "gemini_model": loaded.gemini_model, "concurrency": loaded.concurrency,
         "min_score": loaded.min_score, "resume_style": loaded.resume_style,
+        # Applying: what autoapply.options() makes of an absent `apply:` block.
+        **{f"apply.{k}": v for k, v in vars(autoapply.options(loaded)).items()
+           if k != "profile_dir"},
         "sources.arbeitsagentur.queries": ["x"], "sources.arbeitsagentur.where": "",
         "sources.arbeitsagentur.umkreis": no_limit,
         "sources.arbeitsagentur.max_days_old": no_limit,

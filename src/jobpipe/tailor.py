@@ -20,8 +20,9 @@ from pydantic import BaseModel, Field
 from . import llm
 from .llm import LLMError
 from .models import clean_text, is_unsolicited, stated_company
+from .config import ConfigError
 from .resume import (
-    Resume, densities, known_style, render_cover_html, render_html, render_latex,
+    Resume, ResumeError, densities, known_style, render_cover_html, render_html, render_latex,
     render_markdown, project_facts,
 )
 from . import folder
@@ -1072,20 +1073,34 @@ def run(
     cover_letter: bool = True,
     language: str | None = None,
 ) -> dict:
-    """Tailor for each given job. Returns a summary dict."""
-    from . import db
-    from .resume import load as load_resume
+    """Tailor for each given job. Returns a summary dict.
 
-    language = (language or config.language or "en").lower()
-    backend = llm.build(config)
-    # Never a half-translated document: without a German master, one is
-    # translated from the English master first (and kept for next time).
+    `language` "auto" writes each job in its posting's own language.
+    """
+    from . import db
+    from . import language as language_mod
+    from .resume import load as load_resume
     from .translate import ensure_master
-    resume = load_resume(ensure_master(config, language, backend))
-    brief = config.load_cover_brief(language) if cover_letter else ""
+
+    chosen = (language or config.language or "en").lower()
+    backend = llm.build(config)
     writing = writing_mod.load(getattr(config, "writing_path", "writing.json"))
+    loaded: dict[str, tuple] = {}
+
+    def materials(language: str) -> tuple:
+        """The master and the letter brief for one language, loaded once."""
+        if language not in loaded:
+            # Never a half-translated document: without a German master, one
+            # is translated from the English master first (and kept).
+            loaded[language] = (
+                load_resume(ensure_master(config, language, backend)),
+                config.load_cover_brief(language) if cover_letter else "",
+            )
+        return loaded[language]
+
     log.info(
-        "tailoring %d job(s) in %s via %s", len(fingerprints), language, backend.name
+        "tailoring %d job(s) in %s via %s", len(fingerprints),
+        "each posting's language" if chosen == language_mod.AUTO else chosen, backend.name,
     )
     tailored = failed = flagged = 0
 
@@ -1101,13 +1116,16 @@ def run(
             failed += 1
             continue
 
+        language = (language_mod.of_posting(row, config.language or "en")
+                    if chosen == language_mod.AUTO else chosen)
         try:
+            resume, brief = materials(language)
             extra = skills_mod.not_listed(resume, skills_mod.chosen(row))
             job_resume = skills_mod.with_skills(resume, extra, language)
             result = tailor_one(
                 backend, job_resume, row, cover_letter, language, brief, writing, extra
             )
-        except LLMError as exc:
+        except (LLMError, ResumeError, ConfigError) as exc:
             log.error("tailoring failed for %s @ %s: %s", row["title"], row["company"], exc)
             failed += 1
             continue

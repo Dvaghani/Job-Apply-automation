@@ -27,6 +27,7 @@ from flask import (
     Flask, g, jsonify, redirect, render_template, request, send_file, url_for
 )
 
+from . import language as language_mod
 from . import db, edit, extapi, onboarding, settings as settings_mod, skills, tailor, tasks
 from . import folder as folder_mod
 from . import translate
@@ -496,6 +497,85 @@ def create_app(
         conn().commit()
         return jsonify(ok=True, **state_payload())
 
+    @app.get("/api/answer/jobs")
+    def api_answer_jobs():
+        """Tailored jobs, newest first: the ones a form question is likely for."""
+        found = conn().execute(
+            "SELECT fingerprint, title, company FROM jobs WHERE tailored_at IS NOT NULL"
+            " ORDER BY tailored_at DESC LIMIT 60").fetchall()
+        return jsonify(jobs=[dict(r) for r in found])
+
+    @app.post("/api/answer")
+    def api_answer():
+        """An answer to one question copied from any application form."""
+        from . import applicant as applicant_mod
+        from . import autoapply
+        from .resume import load as load_resume
+
+        body = request.get_json(silent=True) or {}
+        question = " ".join(str(body.get("question") or "").split())[:500]
+        row = db.get(conn(), str(body.get("fingerprint") or ""))
+        if not question:
+            return jsonify(error="paste a question first"), 400
+        if row is None:
+            return jsonify(error="pick a job"), 400
+        try:
+            known = applicant_mod.load(config.applicant_path).answer_for(question)
+        except applicant_mod.ApplicantError:
+            known = None
+        if known:
+            return jsonify(answer=known, note="From your saved answers.")
+        if autoapply.YOURS.search(question):
+            return jsonify(answer="", note="Only you can answer this one "
+                           "(salary, dates, personal or legal details)."), 200
+        language = (folder_mod.shown_language(Path(row["output_dir"]))
+                    if row["output_dir"] else "") or language_mod.of_posting(row)
+        try:
+            backend, _ = onboarding.backend_for(config, None)
+            resume_text = load_resume(config.resume_for(language)).full_text()[:6000]
+            found = autoapply.draft_answers(backend, resume_text, row, [question], strict=True)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:300]), 502
+        answer = found.get(question, "")
+        return jsonify(answer=answer, note="" if answer else
+                       "Your resume does not say enough to answer this; answer it yourself.")
+
+    @app.post("/api/answer/remember")
+    def api_answer_remember():
+        from . import applicant as applicant_mod
+
+        body = request.get_json(silent=True) or {}
+        question, answer = str(body.get("question") or ""), str(body.get("answer") or "")
+        if not question.strip() or not answer.strip():
+            return jsonify(error="nothing to save"), 400
+        try:
+            applicant_mod.remember(config.applicant_path, {question: answer})
+        except (OSError, applicant_mod.ApplicantError) as exc:
+            return jsonify(error=str(exc)), 500
+        return jsonify(ok=True)
+
+    @app.post("/api/apply/<fingerprint>/answers")
+    def api_apply_answers(fingerprint):
+        """Your answers to a job's form questions; optionally kept for every form."""
+        from . import applicant as applicant_mod
+
+        body = request.get_json(silent=True) or {}
+        given = body.get("answers")
+        if not isinstance(given, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in given.items()):
+            return jsonify(error="answers must map questions to text"), 400
+        given = {k[:300]: v.strip()[:3000] for k, v in given.items() if v.strip()}
+        if db.get(conn(), fingerprint) is None:
+            return jsonify(error="no such job"), 404
+        db.give_answers(conn(), fingerprint, given)
+        conn().commit()
+        if body.get("remember") and given:
+            try:
+                applicant_mod.remember(config.applicant_path, given)
+            except (OSError, applicant_mod.ApplicantError) as exc:
+                return jsonify(error=f"saved for this job, not in applicant.yaml: {exc}"), 500
+        return jsonify(ok=True, **state_payload())
+
     @app.post("/api/add")
     def api_add():
         """Add a job from a pasted title and description, approved.
@@ -913,7 +993,11 @@ def create_app(
             fingerprint, _language(request.args.get("language")))
         if problem:
             return problem
-        language = _language(request.args.get("language"))
+        language = request.args.get("language")
+        if language not in ("en", "de"):
+            # Automatic: the language this job's resume was made in.
+            language = (folder_mod.shown_language(Path(row["output_dir"]))
+                        if row["output_dir"] else None) or language_mod.of_posting(row)
         # The model's, from tailoring, first: it reads the whole posting, not
         # only words on a list. Then the list's, where it found more.
         found = []

@@ -659,6 +659,36 @@ The model is also asked for `gaps` — what the posting wants that your resume
 genuinely can't support. That's deliberate: knowing you don't qualify is
 worth more than a document that papers over it.
 
+**Applying by itself.** **Apply to approved** on the dashboard (or
+`jobpipe autoapply`) goes through every approved job: it tailors any job not
+tailored yet, each in its posting's own language, opens the application form
+in jobpipe's own browser, fills every page, clicks Next/Weiter, and at the
+last page sends the form, or stops just before it, as the **Applying**
+settings say. Open questions ("Why do you want to work here?") are answered
+by your AI from your resume and that posting. What it never does: type a
+password, solve a CAPTCHA, guess what only you know (salary, notice period,
+start date, personal or legal details), or apply on LinkedIn, Indeed or
+Glassdoor, whose terms forbid it. A job that stops for any of these shows
+**Needs you** on its card, with the reason and its questions to answer right
+there; **Apply again** then goes through. Answers you save there, or in
+**Answer a form question**, are kept in `applicant.yaml`, so the same
+question is filled by itself next time.
+
+- **Signing in:** jobpipe's browser keeps its own profile (`browser-profile/`,
+  gitignored), so a portal you signed in to once stays signed in. Use
+  **Open jobpipe's browser** on the dashboard (`jobpipe browser`) to sign in.
+  Chromium, Chrome, Edge, Firefox and WebKit can be chosen in Settings.
+- **Watching:** until 3 applications have been sent (**Watch the first
+  applications**), or always with **Watch every application**, the window is
+  shown and nothing is sent by itself: you watch it fill, then press
+  **Send now** on the card. Every page is screenshotted to the job folder's
+  `.work/apply/`.
+- **Limits:** at most 30 a day and a minute between applications, by default.
+
+**Answer a form question.** Applying yourself somewhere else? Paste a
+question from the form into the dashboard box, pick the job, and get an
+answer from your resume and that posting to paste back.
+
 **Assisted autofill.** Run `jobpipe apply` with no arguments to see what's
 approved and ready, each with the exact command to run. Then
 `jobpipe apply <fingerprint>` opens the posting's
