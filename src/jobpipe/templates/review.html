@@ -64,7 +64,7 @@
           <div class="title"><a href="{{ job.url }}" target="_blank" rel="noopener noreferrer">{{ job.title }}</a></div>
           <div class="meta">
             {{ job.company }}{% if job.location %} &middot; {{ job.location }}{% endif %}
-            &middot; {{ job.source }}
+            &middot; <span class="from" title="Where it was found">{{ job | found_on }}</span>
             {% if job.salary_min or job.salary_max %}
               &middot; {{ '{:,}'.format(job.salary_min or job.salary_max) }}{% if job.salary_max and job.salary_min %}–{{ '{:,}'.format(job.salary_max) }}{% endif %}
             {% endif %}

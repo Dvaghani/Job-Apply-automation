@@ -48,7 +48,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
 
 from .. import __version__
 from ..config import is_on
-from ..models import Job, clean_text as _clean, strip_html
+from ..models import Job, board_from_url, board_name, clean_text as _clean, strip_html
 from .base import USER_AGENT, SourceError
 
 log = logging.getLogger(__name__)
@@ -584,7 +584,12 @@ def _run_rows(server: _Server, run: dict) -> list:
 ALIASES = {
     "title": ("jobtitle", "positiontitle", "positionname", "jobname", "title", "position", "role"),
     "company": ("companyname", "company", "hiringorganization", "hiringcompany",
-                "employername", "employer", "organizationname", "organization", "firma"),
+                "employername", "employer", "organizationname", "organization", "firma",
+                # Who placed the ad: the employer itself, more often than not,
+                # and named, which beats an address standing in for one.
+                "advertisername", "advertiser"),
+    # The job board a multi-board scraper found the posting on.
+    "board": ("platform", "platformname", "jobboard", "board", "sitename", "portal"),
     "url": ("joburl", "joblink", "jobpostingurl", "hostedurl", "absoluteurl",
             "officialurl", "platformurl", "url", "link",
             "href", "applyurl", "applylink", "applicationurl"),
@@ -916,10 +921,16 @@ def _job(record: dict, target: str | None) -> Job | None:
     if not title or not url:
         return None
     identifier = _pick(record, "id")
+    company = strip_html(_text(_pick(record, "company")))
+    if not company:
+        # Names only, never values: enough to see where a scraper keeps it.
+        log.info("mcp: no company in a row from %s; its fields: %s",
+                 urlsplit(url).hostname, ", ".join(sorted(map(str, record))[:40]))
     return Job(
         source="mcp",
         source_id=str(identifier) if isinstance(identifier, (str, int)) else url,
-        company=strip_html(_text(_pick(record, "company"))) or _unnamed_company(url),
+        company=company or _unnamed_company(url),
+        board=_board(record, url),
         title=title,
         url=url,
         location=strip_html(_text(_pick(record, "location"))),
@@ -928,6 +939,18 @@ def _job(record: dict, target: str | None) -> Job | None:
         posted_at=_posted_at(_pick(record, "date")),
         raw=record,
     )
+
+
+def _board(record: dict, url: str) -> str:
+    """The board the scraper names, else the one its links point to."""
+    named = strip_html(_text(_pick(record, "board")))
+    if named and len(named) <= 40:
+        return board_name(named)
+    for field_name in ("platformurl", "url", "joburl", "link"):
+        value = {_key(k): v for k, v in record.items()}.get(field_name)
+        if isinstance(value, str) and (board := board_from_url(value)):
+            return board
+    return board_from_url(url)
 
 
 def _chunks(page: str) -> list[str]:

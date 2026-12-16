@@ -447,6 +447,12 @@ stays with its own setup and address.
 Links to postings open without telling the site they came from this
 dashboard: StepStone refuses a visit referred by a local address.
 
+Each scraped job shows the board it was found on (StepStone, Indeed, XING,
+JOIN …), taken from the scraper's own `platform` field or, failing that, from
+its links; one that links straight to an employer's site shows "MCP scraper".
+When a row names no company, its advertiser is used; with neither, the
+company reads "unknown (address)" and ingest logs which fields the row had.
+
 **Switching a source off.** Every source has an on/off switch on its card in
 `/settings`. Off skips it on the next ingest and keeps its search terms and
 keys. In `config.yaml` that is `sources: enabled: {adzuna: false}`.

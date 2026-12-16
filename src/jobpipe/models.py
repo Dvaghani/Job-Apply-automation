@@ -120,6 +120,9 @@ class Job:
     salary_min: int | None = None
     salary_max: int | None = None
     posted_at: str | None = None  # ISO 8601
+    # The job board a scraper found it on (StepStone, Indeed …), when the
+    # source is not itself one board.
+    board: str = ""
     raw: dict = field(default_factory=dict)
 
     def fingerprint(self) -> str:
@@ -194,6 +197,46 @@ def is_unsolicited(row) -> bool:
         return (row["source"] or "") == SOURCE_UNSOLICITED
     except (KeyError, IndexError, TypeError):
         return False
+
+
+# Job boards a scraper may have found a posting on, by a part of their address.
+BOARDS = (
+    ("stepstone.", "StepStone"), ("indeed.", "Indeed"), ("xing.com", "XING"),
+    ("linkedin.com", "LinkedIn"), ("glassdoor.", "Glassdoor"), ("join.com", "JOIN"),
+    ("arbeitsagentur.de", "Arbeitsagentur"), ("monster.", "Monster"),
+    ("stellenanzeigen.de", "Stellenanzeigen.de"), ("jobware.de", "Jobware"),
+    ("kununu.com", "kununu"), ("karriere.at", "karriere.at"), ("jobs.ch", "jobs.ch"),
+    ("ziprecruiter.", "ZipRecruiter"), ("totaljobs.", "Totaljobs"), ("reed.co.uk", "Reed"),
+    ("workable.com", "Workable"), ("greenhouse.io", "Greenhouse"), ("grnh.se", "Greenhouse"),
+    ("lever.co", "Lever"), ("ashbyhq.com", "Ashby"), ("smartrecruiters.com", "SmartRecruiters"),
+    ("personio.", "Personio"), ("softgarden.", "softgarden"), ("gohiring.com", "GoHiring"),
+)
+
+
+def board_from_url(url: str | None) -> str:
+    """The job board an address belongs to, or "" for an employer's own site."""
+    host = re.sub(r"^[a-z]+://", "", (url or "").lower()).split("/", 1)[0]
+    for part, name in BOARDS:
+        if part in host:
+            return name
+    return ""
+
+
+def board_name(named: str) -> str:
+    """A board as a scraper names it ("stepstone", "Indeed") in its usual spelling."""
+    key = re.sub(r"[^a-z0-9]", "", named.lower())
+    for part, name in BOARDS:
+        if key in (re.sub(r"[^a-z0-9]", "", name.lower()), part.split(".")[0]):
+            return name
+    return board_from_url(named) or named
+
+
+def found_on(row) -> str:
+    """Where a job was found, for people: "StepStone" or the source's name."""
+    board = (row["board"] if "board" in row.keys() else "") or ""  # noqa: SIM118
+    if row["source"] == "mcp":
+        return board or board_from_url(row["url"]) or "MCP scraper"
+    return board or row["source"]
 
 
 def utcnow() -> str:

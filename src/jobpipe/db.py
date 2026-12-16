@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     tailored_at   TEXT,
     output_dir    TEXT,
     extra_skills  TEXT,
-    skill_suggestions TEXT
+    skill_suggestions TEXT,
+    board         TEXT
 );
 """
 
@@ -74,6 +75,7 @@ OPTIONAL_COLUMNS = {
     "output_dir": "TEXT",
     "extra_skills": "TEXT",
     "skill_suggestions": "TEXT",
+    "board": "TEXT",
 }
 
 
@@ -112,7 +114,10 @@ def upsert_job(conn: sqlite3.Connection, job: Job) -> str:
     now = utcnow()
     cur = conn.execute("SELECT fingerprint FROM jobs WHERE fingerprint = ?", (fp,))
     if cur.fetchone() is not None:
-        conn.execute("UPDATE jobs SET last_seen = ? WHERE fingerprint = ?", (now, fp))
+        # Only fills a board an older version never recorded; nothing else.
+        conn.execute(
+            "UPDATE jobs SET last_seen = ?, board = COALESCE(NULLIF(board, ''), NULLIF(?, ''))"
+            " WHERE fingerprint = ?", (now, job.board, fp))
         return "seen"
 
     conn.execute(
@@ -120,14 +125,14 @@ def upsert_job(conn: sqlite3.Connection, job: Job) -> str:
         INSERT INTO jobs (
             fingerprint, source, source_id, company, title, url, location,
             description, remote, salary_min, salary_max, posted_at,
-            status, first_seen, last_seen
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            status, first_seen, last_seen, board
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """,
         (
             fp, job.source, job.source_id, job.company, job.title, job.url,
             job.location, job.description, int(job.is_remote()),
             job.salary_min, job.salary_max, job.posted_at,
-            STATUS_NEW, now, now,
+            STATUS_NEW, now, now, job.board or None,
         ),
     )
     return "inserted"

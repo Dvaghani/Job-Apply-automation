@@ -29,7 +29,7 @@ from . import applicant as applicant_mod
 from . import autofill, db
 from . import folder as folder_mod
 from .config import Config
-from .models import STATUS_APPROVED
+from .models import STATUS_APPROVED, found_on
 
 log = logging.getLogger(__name__)
 
@@ -118,6 +118,7 @@ def job_summary(row) -> dict:
         "company": row["company"],
         "location": row["location"],
         "url": row["url"],
+        "found_on": found_on(row),
         "score": row["score"],
         "reason": row["score_reason"],
         "tailored": bool(row["tailored_at"]),

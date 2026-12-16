@@ -33,6 +33,7 @@ from . import translate
 from . import writing as writing_mod
 from .config import AUTO, BACKEND_ALIASES, Config, ConfigError
 from .models import (
+    found_on,
     STATUS_APPLIED,
     STATUS_APPROVED,
     STATUS_NEW,
@@ -239,6 +240,8 @@ def create_app(
             "approved": [_job_json(r) for r in db.by_status(conn(), STATUS_APPROVED)],
             "current": current.state() if current else None,
         }
+
+    app.add_template_filter(found_on, "found_on")
 
     @app.template_filter("flags")
     def _flags(value):

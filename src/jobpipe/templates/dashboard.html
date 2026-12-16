@@ -414,7 +414,8 @@
           '<div class="name"><a href="' + esc(j.url) + '" target="_blank" rel="noopener noreferrer">' +
             esc(j.title) + "</a></div>" +
           '<div class="meta">' + esc(j.company) +
-            (j.location ? " &middot; " + esc(j.location) : "") + " &middot; " + tag + "</div>" +
+            (j.location ? " &middot; " + esc(j.location) : "") +
+            (j.found_on ? " &middot; " + esc(j.found_on) : "") + " &middot; " + tag + "</div>" +
           (j.reason ? '<div class="why">' + esc(j.reason) + "</div>"
                     : '<div class="why muted">Not scored yet — press Score.</div>') +
           (docs ? '<div class="docs">' + docs + "</div>" : "") +
