@@ -49,6 +49,42 @@ def make_site() -> Flask:
         SENT.append(dict(request.form))
         return PAGE.format(body="<h1>Vielen Dank für Ihre Bewerbung!</h1>")
 
+    @app.get("/captcha-then-form")
+    def captcha_then_form():
+        # "You" solve it after a moment: the response field gets its token.
+        return PAGE.format(body="""
+          <form action="/done" method="post">
+            <label for="fn">First name</label><input id="fn" name="first_name" required>
+            <iframe src="https://www.google.com/recaptcha/api2/anchor" width="300" height="80"></iframe>
+            <textarea name="g-recaptcha-response" style="display:none"></textarea>
+            <button type="submit">Submit application</button></form>
+          <script>setTimeout(() => document.querySelector('[name=g-recaptcha-response]')
+            .value = "solved", 1500)</script>""")
+
+    @app.get("/login-then-form")
+    def login_then_form():
+        # "You" sign in after a moment, and the portal goes on to the form.
+        return PAGE.format(body="""<form><label for="u">Email</label><input id="u" name="u">
+          <label for="p">Password</label><input id="p" type="password" name="p">
+          <button>Sign in</button></form>
+          <script>setTimeout(() => location.href = "/apply/1", 1500)</script>""")
+
+    @app.get("/radios")
+    def radios():
+        return RADIOS.replace("VISA", VISA if request.args.get("visa") else "")
+
+    @app.get("/degree")
+    def degree():
+        return PAGE.format(body="""
+          <form action="/done" method="post">
+            <label for="d">Höchster Bildungsabschluss</label>
+            <select id="d" name="degree" required><option value="">Bitte wählen</option>
+              <option value="b">Bachelor</option><option value="m">Master</option></select>
+            <label for="g">Gender</label>
+            <select id="g" name="gender"><option value="">-</option>
+              <option value="f">Female</option><option value="x">Diverse</option></select>
+            <button type="submit">Submit application</button></form>""")
+
     @app.get("/salary")
     def salary():
         return PAGE.format(body="""
@@ -171,9 +207,12 @@ def test_a_salary_is_never_guessed(browser, site):
 
 
 def test_a_login_wall_and_a_captcha_stop_the_job(browser, site):
-    login = go(browser, f"{site}/login", send=True)
+    # Not waiting for you: switched off, or no window for you to do it in.
+    login = go(browser, f"{site}/login", send=True,
+               opts=autoapply.Options(wait_for_you=False))
     assert (login.state, login.issues[0].kind) == (autoapply.NEEDS_YOU, "login")
-    captcha = go(browser, f"{site}/captcha", send=True)
+    captcha = go(browser, f"{site}/captcha", send=True,
+                 opts=autoapply.Options(show_browser=False))
     assert (captcha.state, captcha.issues[0].kind) == (autoapply.NEEDS_YOU, "captcha")
 
 
@@ -207,3 +246,136 @@ def test_the_record_of_a_try(tmp_path):
     row = db.get(conn, fp)
     assert row["status"] == "applied" and db.sent_ever(conn) == 1 and db.sent_today(conn) == 1
     assert json.loads(row["apply_answers"]) == {}
+
+
+class Picker:
+    """A local model that knows the candidate has a master's degree."""
+
+    def __init__(self):
+        self.asked = []
+
+    def pick(self, question, options, profile):
+        self.asked.append((question, options))
+        assert "Ada" in profile
+        return "Master" if "Master" in options else None
+
+
+def test_a_local_model_picks_an_unknown_drop_down(browser, site):
+    SENT.clear()
+    picker = Picker()
+    out = go(browser, f"{site}/degree", picker=picker, send=True,
+             opts=autoapply.Options(check_drafts=False))
+    assert out.state == autoapply.SENT, out.issues
+    assert SENT == [{"degree": "m", "gender": ""}]
+    # Never offered the placeholder, never asked about self-identification.
+    assert picker.asked == [("Höchster Bildungsabschluss", ["Bachelor", "Master"])]
+    assert out.answers["Höchster Bildungsabschluss"] == {"answer": "Master", "by": "ai"}
+
+
+def test_without_a_local_model_the_drop_down_waits_for_you(browser, site):
+    out = go(browser, f"{site}/degree", send=True)
+    assert out.state == autoapply.NEEDS_YOU
+    assert out.answers["Höchster Bildungsabschluss"] == {"answer": "", "by": "you"}
+
+
+def test_a_down_local_model_is_no_answer(browser, site):
+    from jobpipe.localai import from_settings
+
+    dead = from_settings("qwen2.5:7b", "http://127.0.0.1:9")  # nothing listens there
+    out = go(browser, f"{site}/degree", picker=dead, send=True)
+    assert out.state == autoapply.NEEDS_YOU
+
+
+def test_it_waits_while_you_solve_a_captcha_then_carries_on(browser, site, monkeypatch):
+    monkeypatch.setattr(autoapply, "notify", lambda *a: None)
+    SENT.clear()
+    out = go(browser, f"{site}/captcha-then-form", send=True,
+             opts=autoapply.Options(check_drafts=False, wait_for_you=True))
+    assert out.state == autoapply.SENT, out.issues
+    assert SENT[0]["first_name"] == "Ada"
+
+
+def test_it_waits_while_you_sign_in_then_carries_on(browser, site, monkeypatch):
+    monkeypatch.setattr(autoapply, "notify", lambda *a: None)
+    SENT.clear()
+    out = go(browser, f"{site}/login-then-form", backend=Writer(), send=True,
+             opts=autoapply.Options(check_drafts=False, wait_for_you=True))
+    assert out.state == autoapply.SENT, out.issues
+
+
+def test_waiting_gives_up_after_the_time(browser, site, monkeypatch):
+    monkeypatch.setattr(autoapply, "notify", lambda *a: None)
+    page = browser.new_page()
+    try:
+        page.goto(f"{site}/captcha")
+        started = __import__("time").monotonic()
+        assert not autoapply.wait_for_person(page, "captcha", minutes=0.05, poll_ms=200)
+        assert __import__("time").monotonic() - started < 10
+    finally:
+        page.close()
+
+
+RADIOS = """<!doctype html><html><body>
+  <form action="/done" method="post">
+    <fieldset><legend>Haben Sie einen Führerschein Klasse B?</legend>
+      <label><input type="radio" name="licence" value="ja" required> Ja</label>
+      <label><input type="radio" name="licence" value="nein"> Nein</label></fieldset>
+    <p>How good is your English?</p>
+    <div><label><input type="radio" name="english" value="basic"> Basic</label>
+      <label><input type="radio" name="english" value="fluent"> Fluent</label></div>
+    VISA
+    <button type="submit">Submit application</button></form></body></html>"""
+VISA = """<fieldset><legend>Do you need a visa to work here?</legend>
+      <label><input type="radio" name="visa" value="y" required> Yes</label>
+      <label><input type="radio" name="visa" value="n"> No</label></fieldset>"""
+
+
+class Knows:
+    """A local model that knows the candidate drives and speaks fluent English."""
+
+    def __init__(self):
+        self.asked = []
+
+    def pick(self, question, options, profile):
+        self.asked.append((question, options))
+        return {"Haben Sie einen Führerschein Klasse B?": "Ja",
+                "How good is your English?": "Fluent"}.get(question)
+
+
+def test_a_local_model_answers_radio_buttons(browser, site):
+    SENT.clear()
+    picker = Knows()
+    out = go(browser, f"{site}/radios", picker=picker, send=True,
+             opts=autoapply.Options(check_drafts=False))
+    assert out.state == autoapply.SENT, out.issues
+    assert SENT == [{"licence": "ja", "english": "fluent"}]
+    assert picker.asked == [("Haben Sie einen Führerschein Klasse B?", ["Ja", "Nein"]),
+                            ("How good is your English?", ["Basic", "Fluent"])]
+    assert out.answers["How good is your English?"] == {"answer": "Fluent", "by": "ai"}
+
+
+def test_radio_questions_only_you_can_answer_wait_for_you(browser, site):
+    picker = Knows()
+    out = go(browser, f"{site}/radios?visa=1", picker=picker, send=True)
+    assert out.state == autoapply.NEEDS_YOU
+    assert out.answers["Do you need a visa to work here?"] == {"answer": "", "by": "you"}
+    assert all("visa" not in q for q, _ in picker.asked)  # never asked
+    # Your answer, given on the dashboard, goes through.
+    SENT.clear()
+    out = go(browser, f"{site}/radios?visa=1", picker=picker, send=True,
+             given={"Do you need a visa to work here?": "No"},
+             opts=autoapply.Options(check_drafts=False))
+    assert out.state == autoapply.SENT, out.issues
+    assert SENT[0]["visa"] == "n"
+
+
+def test_saved_answers_pick_radio_buttons_without_a_model(browser, site):
+    SENT.clear()
+    me = Applicant(fields=ME.fields, answers={"Führerschein": "Ja", "your English": "Fluent"})
+    page = browser.new_page()
+    try:
+        out = autoapply.apply_one(page, job(f"{site}/radios"), me, autoapply.Options(), send=True)
+    finally:
+        page.close()
+    assert out.state == autoapply.SENT, out.issues
+    assert SENT == [{"licence": "ja", "english": "fluent"}]

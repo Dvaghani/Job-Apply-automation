@@ -202,6 +202,32 @@ SETTINGS: list[Setting] = [
         default="chromium",
     ),
     Setting(
+        ("apply", "wait_for_you"), "Wait for me at a CAPTCHA or sign-in", "bool", "Applying",
+        "On: the form stays open in the window, you get a notification, and once "
+        "you've solved the CAPTCHA or signed in, Apply carries on by itself. Off, or "
+        "with the window hidden: the job is set aside as Needs you. jobpipe never "
+        "solves a CAPTCHA or types a password itself.",
+        default="true",
+    ),
+    Setting(
+        ("apply", "wait_minutes"), "How long to wait for you (minutes)", "int", "Applying",
+        "Then the job is set aside as Needs you, and the next one starts.",
+        minimum=1, maximum=120, default="10",
+    ),
+    Setting(
+        ("apply", "local_model"), "Local model for drop-downs", "text", "Applying",
+        "An Ollama model on this computer, e.g. qwen2.5:7b. It picks drop-down "
+        "answers the rules don't know (degree, language level) from your profile, "
+        "for free, without it leaving your computer. Empty: those wait for you. "
+        "Its picks count as AI answers.",
+        placeholder="qwen2.5:7b", default="",
+    ),
+    Setting(
+        ("apply", "local_url"), "Ollama address", "url", "Applying",
+        "Where Ollama runs. Empty: on this computer, its usual address.",
+        placeholder="http://127.0.0.1:11434", default="",
+    ),
+    Setting(
         ("apply", "show_browser"), "Show the browser window", "bool", "Applying",
         "Off runs it out of sight. Some portals refuse a hidden browser.",
         default="true",

@@ -89,7 +89,7 @@ COMMANDS: dict[str, CommandSpec] = {
     "autoapply": CommandSpec(
         "autoapply", "Apply",
         "Fill approved jobs' forms page by page, and send them as the Applying "
-        "settings say. Tailors any not tailored yet.",
+        "settings say. Only tailored jobs: tailoring stays yours.",
         flags={"send": "--send"}, jobs="optional", costly=True,
     ),
     "browser": CommandSpec(

@@ -52,12 +52,76 @@ class Applicant:
         return str(best[1]) if best else None
 
 
+# Your details, as the Settings page shows them: key in `fields:`, label.
+# Salary and start date are not among them: they change from job to job,
+# so you type them on each form.
+DETAILS: tuple[tuple[str, str], ...] = (
+    ("first_name", "First name"), ("last_name", "Last name"),
+    ("email", "Email"), ("phone", "Phone"),
+    ("address", "Street and number"), ("postal_code", "Postal code"),
+    ("city", "City"), ("country", "Country"),
+    ("location", "Location, as one line (e.g. Berlin, Germany)"),
+    ("linkedin", "LinkedIn"), ("github", "GitHub"), ("portfolio", "Website"),
+    ("current_title", "Current job title"), ("current_company", "Current employer"),
+    ("years_experience", "Years of experience"),
+    ("work_authorization", "Allowed to work here?"),
+    ("sponsorship", "Need visa sponsorship?"),
+    ("how_heard", "How did you hear about us?"), ("pronouns", "Pronouns"),
+)
+
+
+def details(path: str | Path) -> dict[str, str]:
+    """Your details as saved, every key of DETAILS present."""
+    try:
+        fields = load(path).fields
+    except ApplicantError:
+        fields = {}
+    return {key: "" if fields.get(key) is None else str(fields[key]) for key, _ in DETAILS}
+
+
+def save_details(path: str | Path, values: dict) -> None:
+    """Write your details into `fields:`, comments and other keys kept.
+
+    An empty value removes the key, so nothing empty is typed into a form.
+    """
+    known = {key for key, _ in DETAILS}
+
+    def change(data):
+        fields = data.get("fields")
+        if not isinstance(fields, dict):
+            fields = data["fields"] = {}
+        for key, value in values.items():
+            if key not in known:
+                continue
+            value = " ".join(str(value or "").split())[:300]
+            if value:
+                fields[key] = value
+            elif key in fields:
+                del fields[key]
+
+    _rewrite(path, change)
+
+
 def remember(path: str | Path, answers: dict[str, str]) -> None:
     """Add answers to the answer bank in applicant.yaml, comments kept.
 
     The question is the key, so the same question on another form is
     answered from here, without asking anyone.
     """
+    def change(data):
+        bank = data.get("answers")
+        if not isinstance(bank, dict):
+            bank = data["answers"] = {}
+        for question, answer in answers.items():
+            question, answer = " ".join(str(question).split()), str(answer).strip()
+            if question and answer:
+                bank[question[:200]] = answer
+
+    _rewrite(path, change)
+
+
+def _rewrite(path: str | Path, change) -> None:
+    """Load applicant.yaml keeping comments, apply `change`, write it atomically."""
     import os
     import tempfile
     from io import StringIO
@@ -72,20 +136,13 @@ def remember(path: str | Path, answers: dict[str, str]) -> None:
         data = {}
     if not isinstance(data, dict):
         raise ApplicantError(f"{p} must be a YAML mapping.")
-    bank = data.get("answers")
-    if not isinstance(bank, dict):
-        bank = data["answers"] = {}
-    for question, answer in answers.items():
-        question, answer = " ".join(str(question).split()), str(answer).strip()
-        if question and answer:
-            bank[question[:200]] = answer
+    change(data)
     out = StringIO()
     round_trip.dump(data, out)
     fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.")
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(out.getvalue())
-    if p.exists():
-        os.chmod(tmp, p.stat().st_mode & 0o777)
+    os.chmod(tmp, p.stat().st_mode & 0o777 if p.exists() else 0o600)
     os.replace(tmp, p)
 
 

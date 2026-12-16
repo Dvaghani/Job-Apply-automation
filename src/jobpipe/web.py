@@ -407,7 +407,31 @@ def create_app(
             writing_values=asdict(writing),
             tones=writing_mod.TONES,
             backends=onboarding.detect_backends(config),
+            detail_fields=applicant_details(),
+            details=applicant_values(),
         )
+
+    def applicant_details():
+        from .applicant import DETAILS
+        return DETAILS
+
+    def applicant_values():
+        from .applicant import details
+        return details(config.applicant_path)
+
+    @app.post("/api/applicant/details")
+    def api_applicant_details():
+        from . import applicant as applicant_mod
+
+        body = request.get_json(silent=True) or {}
+        values = body.get("details")
+        if not isinstance(values, dict) or not all(isinstance(v, str) for v in values.values()):
+            return jsonify(error="details must map fields to text"), 400
+        try:
+            applicant_mod.save_details(config.applicant_path, values)
+        except (OSError, applicant_mod.ApplicantError) as exc:
+            return jsonify(error=str(exc)), 500
+        return jsonify(details=applicant_mod.details(config.applicant_path))
 
     @app.route("/review")
     def review():
@@ -548,6 +572,10 @@ def create_app(
         question, answer = str(body.get("question") or ""), str(body.get("answer") or "")
         if not question.strip() or not answer.strip():
             return jsonify(error="nothing to save"), 400
+        from .autoapply import EACH_TIME
+        if EACH_TIME.search(question):
+            return jsonify(error="Salary and start date change from job to job, "
+                           "so they aren't saved: type them on each form."), 400
         try:
             applicant_mod.remember(config.applicant_path, {question: answer})
         except (OSError, applicant_mod.ApplicantError) as exc:
@@ -569,9 +597,11 @@ def create_app(
             return jsonify(error="no such job"), 404
         db.give_answers(conn(), fingerprint, given)
         conn().commit()
-        if body.get("remember") and given:
+        from .autoapply import EACH_TIME
+        reusable = {q: a for q, a in given.items() if not EACH_TIME.search(q)}
+        if body.get("remember") and reusable:
             try:
-                applicant_mod.remember(config.applicant_path, given)
+                applicant_mod.remember(config.applicant_path, reusable)
             except (OSError, applicant_mod.ApplicantError) as exc:
                 return jsonify(error=f"saved for this job, not in applicant.yaml: {exc}"), 500
         return jsonify(ok=True, **state_payload())

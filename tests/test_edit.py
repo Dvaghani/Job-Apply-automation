@@ -476,3 +476,36 @@ def test_answers_are_kept_for_the_job_and_for_other_forms(job, bank):
     assert "# mine" in bank.read_text(encoding="utf-8")  # comments survive
     assert job.client.post(f"/api/apply/{job.fp}/answers",
                            json={"answers": ["no"]}).status_code == 400
+
+
+def test_salary_and_start_date_are_never_kept_for_other_forms(job, bank):
+    from jobpipe.applicant import load as load_applicant
+
+    reply = job.client.post(f"/api/apply/{job.fp}/answers", json={"answers": {
+        "Gehaltsvorstellung (brutto)": "60.000", "Frühester Eintrittstermin": "1. Februar",
+        "Why us?": "Your stack."}, "remember": True})
+    assert reply.status_code == 200
+    kept = load_applicant(bank)
+    assert kept.answer_for("Why us?") == "Your stack."
+    assert kept.answer_for("Gehaltsvorstellung (brutto)") is None
+    assert kept.answer_for("Frühester Eintrittstermin") is None
+    # Still used for this one job.
+    assert db.apply_answers(db.get(job.conn, job.fp))["Gehaltsvorstellung (brutto)"] == "60.000"
+    assert job.client.post("/api/answer/remember", json={
+        "question": "Expected salary?", "answer": "70k"}).status_code == 400
+
+
+def test_your_details_are_saved_from_settings(job, bank):
+    from jobpipe.applicant import details, load as load_applicant
+
+    reply = job.client.post("/api/applicant/details", json={"details": {
+        "first_name": "  Ada ", "postal_code": "10115", "city": "Berlin",
+        "phone": "", "password": "never", "salary_expectation": "60k"}})
+    assert reply.status_code == 200
+    saved = load_applicant(bank).fields
+    assert saved == {"first_name": "Ada", "postal_code": "10115", "city": "Berlin"}
+    assert details(bank)["phone"] == ""
+    text = bank.read_text(encoding="utf-8")
+    assert "# mine" in text and "notice period" in text  # the rest is kept
+    assert job.client.post("/api/applicant/details",
+                           json={"details": {"city": 3}}).status_code == 400

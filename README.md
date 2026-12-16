@@ -660,8 +660,9 @@ genuinely can't support. That's deliberate: knowing you don't qualify is
 worth more than a document that papers over it.
 
 **Applying by itself.** **Apply to approved** on the dashboard (or
-`jobpipe autoapply`) goes through every approved job: it tailors any job not
-tailored yet, each in its posting's own language, opens the application form
+`jobpipe autoapply`) goes through every approved job you have tailored
+(tailoring stays yours, with Add skills and your edits; an untailored job is
+skipped), opens the application form
 in jobpipe's own browser, fills every page, clicks Next/Weiter, and at the
 last page sends the form, or stops just before it, as the **Applying**
 settings say. Open questions ("Why do you want to work here?") are answered
@@ -683,7 +684,25 @@ question is filled by itself next time.
   shown and nothing is sent by itself: you watch it fill, then press
   **Send now** on the card. Every page is screenshotted to the job folder's
   `.work/apply/`.
+- **CAPTCHA or sign-in:** with **Wait for me at a CAPTCHA or sign-in** on (the
+  default), the form stays open, you get a desktop notification, and once you
+  have solved it or signed in, Apply carries on by itself. After 10 minutes
+  (your setting) the job is set aside as Needs you. jobpipe never solves a
+  CAPTCHA or types a password itself.
 - **Limits:** at most 30 a day and a minute between applications, by default.
+- **Your details:** Settings → **Your details** holds what every form asks
+  (name, email, phone, address, postal code, city, country, links, current
+  job…), saved to `applicant.yaml`. English and German labels are both
+  recognised (Vorname, Telefon, Straße, PLZ, Ort). Salary and start date are
+  not there and are never saved for other forms: they change from job to job,
+  so you type them on each form.
+- **Local model for drop-downs:** set **Local model for drop-downs** to an
+  [Ollama](https://ollama.com) model (e.g. `qwen2.5:7b`) and drop-downs the
+  rules don't know ("Höchster Bildungsabschluss", "Deutschkenntnisse") are
+  picked by it from your applicant file and resume, and so are radio-button
+  questions ("Führerschein Klasse B?  Ja / Nein"): free, and nothing leaves
+  your computer. It only picks an option that is there, or nothing; it is never
+  asked about salary, dates or self-identification. Its picks count as AI answers.
 
 **Answer a form question.** Applying yourself somewhere else? Paste a
 question from the form into the dashboard box, pick the job, and get an

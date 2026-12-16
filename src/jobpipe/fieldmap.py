@@ -37,11 +37,14 @@ PATTERNS: list[tuple[str, str]] = [
      r"\bpass[\s_-]*word\b|\bpasswort\b|\bkennwort\b|\bpasscode\b"
      r"|\bpass[\s_-]*phrase\b"),
 
-    ("first_name", r"\bfirst[\s_-]*name\b|\bgiven[\s_-]*name\b|\bfname\b|\bforename\b"),
-    ("last_name", r"\blast[\s_-]*name\b|\bsurname\b|\bfamily[\s_-]*name\b|\blname\b"),
+    ("first_name", r"\bfirst[\s_-]*name\b|\bgiven[\s_-]*name\b|\bfname\b|\bforename\b"
+                   r"|\bvorname\b"),
+    ("last_name", r"\blast[\s_-]*name\b|\bsurname\b|\bfamily[\s_-]*name\b|\blname\b"
+                  r"|\bnachname\b|\bfamilienname\b"),
     ("preferred_name", r"\bpreferred[\s_-]*(first[\s_-]*)?name\b|\bnickname\b"),
     ("email", r"\be[\s_-]?mail\b"),
-    ("phone", r"\bphone\b|\bmobile\b|\btelephone\b|\bcell\b"),
+    ("phone", r"\bphone\b|\bmobile\b|\btelephone\b|\bcell\b|\btelefon\w*\b|\bhandy\b"
+              r"|\bmobilnummer\b"),
 
     ("linkedin", r"\blinked[\s_-]?in\b"),
     ("github", r"\bgit[\s_-]?hub\b"),
@@ -70,8 +73,11 @@ PATTERNS: list[tuple[str, str]] = [
     ("pronouns", r"\bpronouns?\b"),
 
     ("location", r"\blocation\b|\bwhere[\s_-]*are[\s_-]*you\b|\bbased\b"),
-    ("city", r"\bcity\b|\btown\b"),
-    ("address", r"\baddress\b|\bstreet\b"),
+    # Postal code first: "PLZ / Ort" is a postal code box more often than a city one.
+    ("postal_code", r"\bpostal\b|\bzip\b|\bpost[\s_-]*code\b|\bplz\b|\bpostleitzahl\b"),
+    ("city", r"\bcity\b|\btown\b|\bwohnort\b|\bort\b|\bstadt\b"),
+    ("country", r"\bcountry\b|\bland\b"),
+    ("address", r"\baddress\b|\bstreet\b|\bstra(ss|ß| )e\b|\banschrift\b|\badresse\b"),
 
     # Self-ID, detected so it can be deliberately skipped.
     ("gender", r"\bgender\b|\bsex\b"),

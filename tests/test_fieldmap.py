@@ -116,3 +116,12 @@ def test_ordinary_fields_are_not_credentials():
 def test_a_credential_is_not_covered_by_the_self_identification_opt_in():
     """Opting into EEO must not opt into typing passwords."""
     assert not is_eeo("password")
+
+
+@pytest.mark.parametrize("label,key", [
+    ("Vorname", "first_name"), ("Nachname", "last_name"), ("Telefonnummer", "phone"),
+    ("Straße und Hausnummer", "address"), ("PLZ", "postal_code"), ("Wohnort", "city"),
+    ("Land", "country"), ("Postal code", "postal_code"), ("Bundesland", None),
+])
+def test_german_form_labels(label, key):
+    assert classify(label=label) == key

@@ -289,6 +289,7 @@
     <a href="#filters">Filters</a>
     <a href="#resume">Resume</a>
     <a href="#applying">Applying</a>
+    <a href="#details">Your details</a>
   </nav>
   <p class="muted small" style="margin:-8px 0 22px">Writing style applies to the next
     letter or resume, job search and filters to the next Ingest. The AI model section
@@ -458,6 +459,26 @@
     </div>
   </section>
 
+  <!-- Your details, for forms: applicant.yaml -->
+  <section class="section" tabindex="-1" id="details">
+    <h2>Your details</h2>
+    <p class="desc">What forms ask every time. Apply and the form filler type these in,
+      in English and German forms alike. Salary and start date are not here: they change
+      from job to job, so you type them on each form. Kept on this computer only, in
+      <code>applicant.yaml</code>.</p>
+    <form id="details-form" autocomplete="off">
+      <div class="fields">
+        {% for key, label in detail_fields %}
+        <div class="field"><label for="d-{{ key }}">{{ label }}</label>
+          <input type="text" id="d-{{ key }}" name="{{ key }}" value="{{ details[key] }}"></div>
+        {% endfor %}
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button type="submit" class="yes">Save details</button>
+        <span class="muted small" id="details-note" role="status"></span></div>
+    </form>
+  </section>
+
   <div class="savebar" id="savebar" hidden>
     <span id="bar-text"></span>
     <button type="button" id="revert" aria-label="Undo changes">Undo</button>
@@ -480,6 +501,22 @@
   var BACKEND_ALIASES = {{ backend_aliases | tojson }};
   var PROVIDERS = {{ mcp_providers | tojson }};
   function byId(id) { return document.getElementById(id); }
+
+  (function () {
+    var form = byId("details-form");
+    if (!form) { return; }
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var values = {};
+      Array.prototype.forEach.call(form.querySelectorAll("input[name]"), function (i) {
+        values[i.name] = i.value;
+      });
+      byId("details-note").textContent = "Saving…";
+      post("/api/applicant/details", { details: values }).then(function () {
+        byId("details-note").textContent = "Saved.";
+      }, function (e) { byId("details-note").textContent = e.message; });
+    });
+  })();
 
   function post(url, body) {
     return fetch(url, {
