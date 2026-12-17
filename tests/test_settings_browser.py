@@ -124,7 +124,7 @@ def test_one_save_covers_both_files(open_page, config):
     control(page, "min_score").fill("50")
     page.fill("#w-stories", "The Friday bug.")
     said = save(page)
-    assert "Writing style saved" in said and "restart the dashboard" in said
+    assert "Writing style saved" in said and "in use from now on" in said
     assert load_config(config).min_score == 50
     assert writing.load(config.parent / "writing.json").stories == "The Friday bug."
 

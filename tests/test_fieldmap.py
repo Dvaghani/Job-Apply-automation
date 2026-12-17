@@ -125,3 +125,9 @@ def test_a_credential_is_not_covered_by_the_self_identification_opt_in():
 ])
 def test_german_form_labels(label, key):
     assert classify(label=label) == key
+
+
+@pytest.mark.parametrize("label", ["2. Vorname", "Zweiter Vorname", "Middle name",
+                                   "Weitere Vornamen"])
+def test_a_second_first_name_is_not_your_first_name(label):
+    assert classify(label=label) == "middle_name"

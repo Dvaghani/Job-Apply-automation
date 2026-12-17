@@ -93,9 +93,10 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
 // click. The extension has no standing access to pages you merely visit.
 chrome.action.onClicked.addListener(async (tab) => {
   if (!tab.id || !/^https?:/.test(tab.url || "")) return;
-  await chrome.scripting.insertCSS({ target: { tabId: tab.id }, files: ["panel.css"] });
-  await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    files: ["extract.js", "content.js"],
-  });
+  // Every frame of this tab: many career sites (SAP SuccessFactors and
+  // others) put the form in a frame inside the page. The panel then opens in
+  // whichever frame holds the form (see content.js).
+  const target = { tabId: tab.id, allFrames: true };
+  await chrome.scripting.insertCSS({ target, files: ["panel.css"] });
+  await chrome.scripting.executeScript({ target, files: ["extract.js", "content.js"] });
 });

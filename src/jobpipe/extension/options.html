@@ -4,25 +4,61 @@
 <meta charset="utf-8">
 <title>jobpipe — settings</title>
 <style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fbfaf8;
+    --surface: #ffffff;
+    --ink: #1a1a1a;
+    --muted: #5c5c5c;
+    --line: #d4d0c8;
+    --btn-bg: #ffffff;
+    --btn-border: #c5c1b9;
+    --primary-bg: #1a1a1a;
+    --primary-ink: #fbfaf8;
+    --code-bg: #efede8;
+    --ok: #15803d;
+    --bad: #b91c1c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a;
+      --surface: #222228;
+      --ink: #f3f2ef;
+      --muted: #a8a8b3;
+      --line: #3e3e4a;
+      --btn-bg: #2a2a32;
+      --btn-border: #484856;
+      --primary-bg: #f3f2ef;
+      --primary-ink: #16161a;
+      --code-bg: #26262e;
+      --ok: #4ade80;
+      --bad: #f87171;
+    }
+  }
+  * { box-sizing: border-box; }
   body { margin: 0; padding: 28px; max-width: 520px;
          font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-         color: #1a1a1a; background: #fbfaf8; }
-  @media (prefers-color-scheme: dark) {
-    body { color: #ecebe8; background: #16161a; }
-    input { color: #ecebe8; background: #1e1e23; border-color: #3a3a42; }
-  }
-  h1 { font-size: 17px; margin: 0 0 4px; }
-  p.sub { color: #6b6b6b; font-size: 13px; margin: 0 0 22px; }
-  label { display: block; font-size: 13px; font-weight: 600; margin: 16px 0 5px; }
-  input { width: 100%; padding: 7px 9px; font: inherit; font-size: 13px;
-          border: 1px solid #d8d5cf; border-radius: 6px; background: #fff; }
-  .row { display: flex; gap: 8px; align-items: center; margin-top: 20px; }
-  button { font: inherit; font-size: 13px; padding: 7px 16px; border-radius: 6px;
-           border: 1px solid #c9c6c0; background: #fff; cursor: pointer; }
-  button.primary { background: #1a1a1a; color: #fbfaf8; border-color: #1a1a1a; }
-  .note { font-size: 12.5px; color: #6b6b6b; margin-top: 6px; }
+         color: var(--ink); background: var(--bg); }
+  h1 { font-size: 17px; margin: 0 0 4px; color: var(--ink); }
+  p.sub { color: var(--muted); font-size: 13px; margin: 0 0 22px; }
+  label { display: block; font-size: 13px; font-weight: 600; margin: 16px 0 5px;
+          color: var(--ink); }
+  input { width: 100%; padding: 8px 10px; font: inherit; font-size: 13px;
+          color: var(--ink); background: var(--surface);
+          border: 1px solid var(--line); border-radius: 6px; }
+  input::placeholder { color: var(--muted); opacity: 0.8; }
+  input:focus { outline: 2px solid var(--primary-bg); outline-offset: 1px; }
+  code { background: var(--code-bg); color: var(--ink); padding: 1px 5px;
+         border-radius: 4px; font-size: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 20px; }
+  button { font: inherit; font-size: 13px; font-weight: 500; padding: 7px 16px;
+           border-radius: 6px; color: var(--ink); background: var(--btn-bg);
+           border: 1px solid var(--btn-border); cursor: pointer; }
+  button.primary { background: var(--primary-bg); color: var(--primary-ink);
+                   border-color: var(--primary-bg); }
+  .note { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
   #say { font-size: 13px; margin-left: 4px; }
-  .ok { color: #15803d; } .bad { color: #b91c1c; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
 </style>
 </head>
 <body>

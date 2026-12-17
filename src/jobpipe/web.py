@@ -13,6 +13,7 @@ judgement was never it.
 
 from __future__ import annotations
 
+import logging
 import functools
 import ipaddress
 import json
@@ -28,11 +29,12 @@ from flask import (
 )
 
 from . import language as language_mod
+from . import documents as documents_mod
 from . import db, edit, extapi, onboarding, settings as settings_mod, skills, tailor, tasks
 from . import folder as folder_mod
 from . import translate
 from . import writing as writing_mod
-from .config import AUTO, BACKEND_ALIASES, Config, ConfigError
+from .config import AUTO, BACKEND_ALIASES, Config, ConfigError, load_config
 from .models import (
     found_on,
     STATUS_APPLIED,
@@ -179,6 +181,18 @@ def _one_at_a_time(lock):
     return wrap
 
 
+# Where files live stays as the dashboard started with it: the open database
+# and the documents it serves. Models, backend, filters … are read again.
+_KEPT_ON_RELOAD = frozenset({"path", "output_dir", "resume_paths", "first_run"})
+
+
+def _mtime(path) -> float:
+    try:
+        return Path(path).stat().st_mtime
+    except (OSError, TypeError):
+        return 0.0
+
+
 def create_app(
     config: Config, runner: tasks.Runner | None = None, token: str | None = None,
     host: str = "",
@@ -191,6 +205,33 @@ def create_app(
     # the files of one's profile, and the documents rendered for a job.
     profile_files = threading.Lock()
     documents = threading.Lock()
+
+    # config.yaml is read again whenever it changes (from Settings or by
+    # hand), so a new model or backend applies without restarting. The same
+    # Config object is updated in place: everything here holds on to it.
+    seen = {"mtime": _mtime(config.path)}
+    reloading = threading.Lock()
+
+    def reload_config(force: bool = False) -> None:
+        if not getattr(config, "path", ""):
+            return
+        mtime = _mtime(config.path)
+        if not force and mtime == seen["mtime"]:
+            return
+        with reloading:
+            try:
+                fresh = load_config(config.path)
+            except (ConfigError, OSError, ValueError) as exc:
+                logging.getLogger(__name__).warning("config.yaml not reloaded: %s", exc)
+                return
+            for key, value in vars(fresh).items():
+                if key not in _KEPT_ON_RELOAD and not key.endswith("_path"):
+                    setattr(config, key, value)
+            seen["mtime"] = mtime
+
+    @app.before_request
+    def _fresh_config():
+        reload_config()
 
     # Run schema setup and migration once at startup rather than per request:
     # each request opens its own connection for thread safety, and running
@@ -240,6 +281,10 @@ def create_app(
             "min_score": config.min_score,
             "approved": [_job_json(r) for r in db.by_status(conn(), STATUS_APPROVED)],
             "current": current.state() if current else None,
+            # Every running command, without its output: which lanes are busy.
+            "running": [{"id": t.id, "command": t.command, "label": t.label,
+                         "lane": t.lane, "elapsed": round(t.elapsed)}
+                        for t in app.runner.running_tasks()],
         }
 
     app.add_template_filter(found_on, "found_on")
@@ -304,6 +349,7 @@ def create_app(
             "dashboard.html",
             page="dashboard",
             commands=tasks.COMMANDS,
+            lanes={name: spec.lane for name, spec in tasks.COMMANDS.items()},
             config=_config_summary(config),
             ext_token=app.ext_token,
             extension_dir=str(extapi.Path(__file__).parent / "extension"),
@@ -409,6 +455,7 @@ def create_app(
             backends=onboarding.detect_backends(config),
             detail_fields=applicant_details(),
             details=applicant_values(),
+            documents=[p.name for p in documents_mod.listed(config.applicant_path)],
         )
 
     def applicant_details():
@@ -418,6 +465,25 @@ def create_app(
     def applicant_values():
         from .applicant import details
         return details(config.applicant_path)
+
+    @app.post("/api/documents")
+    def api_documents_add():
+        upload = request.files.get("file")
+        if upload is None or not upload.filename:
+            return jsonify(error="pick a file"), 400
+        try:
+            documents_mod.save(config.applicant_path, upload.filename,
+                               upload.read(documents_mod.MAX_BYTES + 1))
+        except documents_mod.DocumentError as exc:
+            return jsonify(error=str(exc)), 400
+        return jsonify(documents=[p.name for p in documents_mod.listed(config.applicant_path)])
+
+    @app.post("/api/documents/remove")
+    def api_documents_remove():
+        name = str((request.get_json(silent=True) or {}).get("name") or "")
+        if not documents_mod.remove(config.applicant_path, name):
+            return jsonify(error="no such document"), 404
+        return jsonify(documents=[p.name for p in documents_mod.listed(config.applicant_path)])
 
     @app.post("/api/applicant/details")
     def api_applicant_details():
@@ -664,8 +730,7 @@ def create_app(
         """Apply an edit to config.yaml.
 
         The commands run in processes of their own and read the file again,
-        but this server keeps the Config it loaded at startup, so what it
-        shows and does itself is out of date until it restarts. Say so.
+        and this server reloads it here, so nothing needs a restart.
         """
         body = request.get_json(silent=True) or {}
         with settings_mod._saving:
@@ -676,13 +741,11 @@ def create_app(
                 return jsonify(error=str(exc), field=exc.key), 400
             values = settings_mod.read(config.path, slot)
             status = settings_mod.source_status(config.path)
-        # The one setting this server acts on itself: the next tailoring
-        # runs in a process of its own, a rebuild here.
-        config.resume_style = str(values.get("resume_style") or config.resume_style)
+        reload_config(force=True)
         return jsonify(
             ok=True,
             changed=changed,
-            restart_required=bool(changed),
+            restart_required=False,
             values=values,
             status=status,
             mcp_setups=settings_mod.mcp_setups(config.path),
@@ -1073,7 +1136,7 @@ def create_app(
             Path(row["output_dir"]) / folder_mod.RESUME_PDF).is_file()
 
     def _not_while_tailoring() -> None:
-        task = app.runner.current()
+        task = app.runner.current("pipeline")
         if task is not None and task.command in ("tailor", "run", "rerender"):
             raise ValueError("a resume is being tailored right now. Save again when it is done.")
 

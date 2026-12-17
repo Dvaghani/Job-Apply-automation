@@ -112,3 +112,21 @@ def test_the_content_script_never_touches_a_form_submit():
     code = code_lines("content.js")
     for forbidden in [".submit()", "requestSubmit", 'querySelector("button']:
         assert forbidden not in code
+
+
+def test_firefox_can_load_it_too(manifest):
+    assert manifest["background"]["scripts"] == [manifest["background"]["service_worker"]]
+    assert manifest["browser_specific_settings"]["gecko"]["id"]
+
+
+def test_options_checks_existing_permissions_before_requesting():
+    code = code_lines("options.js")
+    assert "permissions.contains" in code
+    assert code.index("permissions.contains") < code.index("permissions.request")
+
+
+def test_options_dark_mode_does_not_get_overridden_by_light_input_rule():
+    html = read("options.html")
+    assert "color-scheme: light dark" in html
+    assert "--surface:" in html and "background: var(--surface)" in html
+    assert "color: var(--ink)" in html

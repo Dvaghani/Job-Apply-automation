@@ -54,6 +54,9 @@ class CommandSpec:
     jobs: str = "no"           # "no" | "optional" | "one"
     interactive: bool = False  # holds itself open waiting on you
     costly: bool = False       # spends model usage or API quota
+    # Commands in one lane run one at a time; the lanes run side by side, so
+    # you can apply to a finished job while Ingest or Tailor works on others.
+    lane: str = "pipeline"     # "pipeline" | "apply"
 
 
 COMMANDS: dict[str, CommandSpec] = {
@@ -84,17 +87,18 @@ COMMANDS: dict[str, CommandSpec] = {
     "apply": CommandSpec(
         "apply", "Open & fill form",
         "Open the posting's form and fill it. Never submits.",
-        jobs="one", interactive=True,
+        jobs="one", interactive=True, lane="apply",
     ),
     "autoapply": CommandSpec(
         "autoapply", "Apply",
         "Fill approved jobs' forms page by page, and send them as the Applying "
         "settings say. Only tailored jobs: tailoring stays yours.",
-        flags={"send": "--send"}, jobs="optional", costly=True,
+        flags={"send": "--send"}, jobs="optional", costly=True, lane="apply",
     ),
     "browser": CommandSpec(
         "browser", "Open jobpipe's browser",
         "Sign in to job portals once; jobpipe stays signed in. Close the window when done.",
+        lane="apply",
     ),
     "doctor": CommandSpec(
         "doctor", "Doctor", "Check config, files, backend and sources.",
@@ -177,6 +181,7 @@ class Task:
         self.command = spec.name
         self.label = spec.label
         self.interactive = spec.interactive
+        self.lane = spec.lane
         self.argv = argv
         self.started_at = time.time()
         self.finished_at: float | None = None
@@ -225,6 +230,7 @@ class Task:
             "label": self.label,
             "argv": self.argv,
             "interactive": self.interactive,
+            "lane": self.lane,
             "running": self.running,
             "returncode": self.returncode,
             "elapsed": round(self.elapsed, 1),
@@ -234,11 +240,13 @@ class Task:
 
 
 class Runner:
-    """Starts CLI subprocesses, one at a time, and keeps their output.
+    """Starts CLI subprocesses, one at a time per lane, and keeps their output.
 
     One at a time on purpose: two `ingest` runs racing each other write the
     same rows, and a `score` running under a `tailor` spends model usage on
     work the other is about to redo. The pipeline is a queue, not a pool.
+    Applying is its own lane: it reads jobs that are already tailored, so it
+    can run while the pipeline works on others.
     """
 
     def __init__(
@@ -263,14 +271,19 @@ class Runner:
         with self._lock:
             return self._tasks.get(task_id)
 
-    def current(self) -> Task | None:
+    def current(self, lane: str | None = None) -> Task | None:
+        """The newest running task, in `lane` or in any."""
         with self._lock:
-            return self._current_locked()
+            return self._current_locked(lane)
 
-    def _current_locked(self) -> Task | None:
+    def running_tasks(self) -> list[Task]:
+        with self._lock:
+            return [self._tasks[i] for i in self._order if self._tasks[i].running]
+
+    def _current_locked(self, lane: str | None = None) -> Task | None:
         for task_id in reversed(self._order):
             task = self._tasks[task_id]
-            if task.running:
+            if task.running and (lane is None or task.lane == lane):
                 return task
         return None
 
@@ -289,7 +302,7 @@ class Runner:
         spec = COMMANDS[command]
 
         with self._lock:
-            busy = self._current_locked()
+            busy = self._current_locked(spec.lane)
             if busy is not None:
                 raise TaskError(
                     f"{busy.label} is still running. Wait for it, or stop it first."

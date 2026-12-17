@@ -73,6 +73,14 @@
   .tag{font-size:12px;font-weight:650;padding:3px 9px;border-radius:999px;
     border:1px solid var(--line);color:var(--muted)}
   .tag.done{color:var(--good);border-color:var(--good);background:var(--good-soft)}
+  .job .pick{margin-top:6px;width:18px;height:18px;flex:none;cursor:pointer}
+  .job.picked{border-color:var(--accent)}
+  .job.fresh{border-color:var(--good);box-shadow:0 0 0 3px var(--good-soft),var(--shadow);
+    animation:jp-fresh 1.2s ease-out 2}
+  @keyframes jp-fresh{50%{box-shadow:0 0 0 7px var(--good-soft),var(--shadow)}}
+  .tag.new{color:#fff;border-color:var(--good);background:var(--good)}
+  .pickbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:-4px 0 12px}
+  .pickbar .muted{font-size:13px}
 
   .add{display:grid;grid-template-columns:1fr 1fr;gap:14px}
   .add label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:650}
@@ -237,6 +245,14 @@
   </div>
 
   <h2>Ready to apply</h2>
+  <div class="pickbar">
+    <button class="small" id="pick-all" type="button">Select all</button>
+    <button class="small" id="pick-untailored" type="button">Select not tailored</button>
+    <button class="small" id="pick-none" type="button">Clear</button>
+    <button class="act small" id="tailor-picked" data-cmd="tailor" data-picked="1"
+      type="button">Tailor selected</button>
+    <span class="muted" id="pick-count">Tick jobs to tailor only those.</span>
+  </div>
   <div class="jobs" id="approved"></div>
   <p class="note"><b>Open &amp; fill form</b> fills what it can in a real browser.
     It cannot submit — you read every field and click Submit yourself.
@@ -339,19 +355,24 @@
     </form>
   </dialog>
 
-  <h2>Chrome extension</h2>
+  <h2>Browser extension</h2>
   <div class="card ext">
-    <p>The autofill browser is a fresh profile with none of your logins.
-      The extension does the same filling in <b>your own Chrome</b> — click its
-      toolbar button on any application form. Same matching, same refusals.</p>
+    <p>Fill forms in <b>your own browser</b>, signed in as you: click its toolbar
+      button on any application form, pick the job, and press <b>Fill this page</b>.
+      It answers like Apply: your details and saved answers (drop-downs and radio
+      buttons too), and the AI for open questions, outlined in purple
+      for you to check. You press Next and Submit yourself.</p>
     <div class="grid2">
       <label class="f">Load it from<code>{{ extension_dir }}</code></label>
       <label class="f">Token (paste into extension options)<code>{{ ext_token }}</code></label>
     </div>
     <ol>
-      <li>Open <code>chrome://extensions</code> and turn on Developer mode.</li>
-      <li>Click <b>Load unpacked</b> and pick the folder above.</li>
-      <li>Open its <b>Details → Extension options</b>, paste the token, <b>Test connection</b>.</li>
+      <li><b>Chrome, Edge, Brave:</b> open <code>chrome://extensions</code>, turn on
+        Developer mode, click <b>Load unpacked</b> and pick the folder above.</li>
+      <li><b>Firefox:</b> open <code>about:debugging#/runtime/this-firefox</code>,
+        <b>Load Temporary Add-on</b>, pick <code>manifest.json</code> in the folder above,
+        then allow it to access 127.0.0.1 in <code>about:addons</code>.</li>
+      <li>Open the extension's options, paste the token, <b>Test connection</b>.</li>
       <li>On any application form, click the toolbar button.</li>
     </ol>
   </div>
@@ -369,8 +390,18 @@
     approved: {{ approved | tojson }},
     task: null,
     cursor: 0,
-    timer: null
+    timer: null,
+    running: [],   // every running command, from /api/state
+    picked: {},    // fingerprint -> true: the jobs ticked for "Tailor selected"
+    fresh: {},     // fingerprint -> true: tailored while this page was open
+    seen: null,    // fingerprints already tailored when last drawn
+    drawn: "",     // the approved list last drawn, to redraw only on a change
+    watch: null    // re-reads the state while a command we don't follow runs
   };
+  // Which lane each command runs in. A lane runs one command at a time; the
+  // lanes run side by side, so applying works while Ingest or Tailor runs.
+  var LANES = {{ lanes | tojson }};
+  function laneOf(cmd) { return LANES[cmd] || "pipeline"; }
 
   var out = document.getElementById("out");
   var dot = document.getElementById("dot");
@@ -533,7 +564,34 @@
     });
   })();
 
+  // Jobs that became tailored since the page last looked: highlighted.
+  function noteFresh() {
+    var now = {};
+    state.approved.forEach(function (j) { if (j.tailored) { now[j.fingerprint] = true; } });
+    if (state.seen) {
+      Object.keys(now).forEach(function (fp) { if (!state.seen[fp]) { state.fresh[fp] = true; } });
+    }
+    state.seen = now;
+    // Ticked jobs that are gone (rejected, applied) are no longer ticked.
+    Object.keys(state.picked).forEach(function (fp) { if (!jobById(fp)) { delete state.picked[fp]; } });
+  }
+
+  function pickedList() { return Object.keys(state.picked); }
+
+  function renderJobPicks() {
+    var n = pickedList().length;
+    var btn = document.getElementById("tailor-picked");
+    btn.textContent = n ? "Tailor selected (" + n + ")" : "Tailor selected";
+    document.getElementById("pick-count").textContent = n
+      ? n + " selected. Tailor selected tailors only these, " +
+        "as many at once as Parallel workers in Settings."
+      : "Tick jobs to tailor only those.";
+  }
+
   function renderApproved() {
+    noteFresh();
+    state.drawn = JSON.stringify(state.approved);
+    renderJobPicks();
     var box = document.getElementById("approved");
     if (!state.approved.length) {
       box.innerHTML = '<div class="empty">' +
@@ -544,7 +602,8 @@
     box.innerHTML = state.approved.map(function (j) {
       var fp = esc(j.fingerprint);
       var tag = j.tailored
-        ? '<span class="tag done">tailored</span>'
+        ? (state.fresh[j.fingerprint] ? '<span class="tag new">just tailored</span>'
+                                      : '<span class="tag done">tailored</span>')
         : '<span class="tag">not tailored</span>';
 
       var docs = (j.documents || []).map(function (name) {
@@ -559,7 +618,10 @@
           "</div>"
         : "";
 
-      return '<div class="job">' +
+      return '<div class="job' + (state.picked[j.fingerprint] ? " picked" : "") +
+          (state.fresh[j.fingerprint] ? " fresh" : "") + '">' +
+        '<input type="checkbox" class="pick" title="Select for Tailor selected" data-job="' + fp + '"' +
+          (state.picked[j.fingerprint] ? " checked" : "") + ">" +
         '<div class="sc' + (j.score === null ? " none" : "") + '">' +
           (j.score === null ? "&ndash;&ndash;" : j.score) + "</div>" +
         '<div class="body">' +
@@ -591,29 +653,49 @@
           "</div>" +
         "</div></div>";
     }).join("");
+    lockButtons();
+  }
+
+  function busyLanes() {
+    var busy = {};
+    state.running.forEach(function (r) { busy[r.lane] = r; });
+    if (state.task && state.task.running) { busy[laneOf(state.task.command)] = state.task; }
+    return busy;
+  }
+
+  // A button is locked while its lane runs something, wherever it was drawn.
+  function lockButtons(busy) {
+    busy = busy || busyLanes();
+    document.querySelectorAll("button.act").forEach(function (b) {
+      b.disabled = !!busy[laneOf(b.dataset.cmd)];
+    });
   }
 
   function renderTask() {
     var t = state.task;
     var running = !!(t && t.running);
+    var busy = busyLanes();
 
-    document.querySelectorAll("button.act").forEach(function (b) { b.disabled = running; });
+    lockButtons(busy);
+    var others = state.running.filter(function (r) { return !t || r.id !== t.id; })
+      .map(function (r) { return r.label + " (" + r.elapsed + "s)"; });
     btnStop.hidden = !running;
     btnDone.hidden = !(running && t.interactive);
     btnFill.hidden = !(running && t.interactive);
 
+    var also = others.length ? " · also running: " + others.join(", ") : "";
     if (!t) {
-      dot.className = "dot";
-      label.textContent = "Nothing running";
+      dot.className = "dot" + (others.length ? " go" : "");
+      label.textContent = others.length ? "Running: " + others.join(", ") : "Nothing running";
       return;
     }
     dot.className = "dot " + (running ? "go" : (t.returncode === 0 ? "ok" : "bad"));
     if (running) {
-      label.textContent = t.label + " — running " + t.elapsed.toFixed(0) + "s";
+      label.textContent = t.label + " — running " + t.elapsed.toFixed(0) + "s" + also;
     } else {
       label.textContent = t.label + " — " +
         (t.returncode === 0 ? "done" : "exit " + t.returncode) +
-        " in " + t.elapsed.toFixed(1) + "s";
+        " in " + t.elapsed.toFixed(1) + "s" + also;
     }
   }
 
@@ -621,9 +703,27 @@
     return fetch("/api/state").then(function (r) { return r.json(); }).then(function (d) {
       state.stats = d.stats;
       state.minScore = d.min_score;
-      state.approved = d.approved;
+      state.running = d.running || [];
       renderTiles();
-      renderApproved();
+      // Redraw the cards only when something on them changed, and not under
+      // your cursor while you type in one of them (an answer, a question).
+      var changed = JSON.stringify(d.approved) !== state.drawn;
+      var typing = document.activeElement &&
+        document.getElementById("approved").contains(document.activeElement) &&
+        /^(TEXTAREA|SELECT)$|^INPUT$/.test(document.activeElement.tagName) &&
+        document.activeElement.type !== "checkbox";
+      if (changed && !typing) {
+        state.approved = d.approved;
+        renderApproved();
+      }
+      renderTask();
+      // Something runs that the output box isn't following: keep looking,
+      // so its lane's buttons come back when it ends.
+      if (state.watch) { clearTimeout(state.watch); state.watch = null; }
+      var unfollowed = state.running.some(function (r) {
+        return !state.task || r.id !== state.task.id || !state.task.running;
+      });
+      if (unfollowed) { state.watch = setTimeout(refreshState, 2000); }
       return d;
     });
   }
@@ -647,6 +747,11 @@
         renderTask();
         if (t.running) {
           state.timer = setTimeout(poll, 600);
+          // Jobs are saved one by one as they finish: show each straight away.
+          if (Date.now() - (state.lastLive || 0) > 2500) {
+            state.lastLive = Date.now();
+            refreshState();
+          }
         } else {
           state.timer = null;
           refreshState();
@@ -667,7 +772,7 @@
 
   function optionsFor(cmd, job, send) {
     var o = {};
-    if (job) { o.jobs = [job]; }
+    if (job) { o.jobs = Array.isArray(job) ? job : [job]; }
     if (cmd === "run") { o.limit = document.getElementById("run-limit").value; }
     if (cmd === "score") {
       o.limit = document.getElementById("score-limit").value;
@@ -692,6 +797,20 @@
     ev.preventDefault();
     var cmd = btn.dataset.cmd;
     var job = btn.dataset.job || null;
+    if (btn.dataset.picked) {
+      var picked = pickedList();
+      if (!picked.length) { errBox.textContent = "Tick the jobs to tailor first."; return; }
+      var again = picked.filter(function (fp) { return (jobById(fp) || {}).tailored; }).length;
+      if (again && !confirm(again + " of the selected jobs are already tailored. Tailor them " +
+          "again? The AI writes new documents over the ones you have, including what you edited.")) {
+        return;
+      }
+      errBox.textContent = "";
+      post("/api/run", { command: cmd, options: optionsFor(cmd, picked, false) })
+        .then(function (d) { attach(d.task, true); })
+        .catch(function (e) { errBox.textContent = e.message; });
+      return;
+    }
 
     if (cmd === "doctor" && document.getElementById("doctor-probe").checked) {
       if (!confirm("Probe runs every configured query for real and spends Adzuna quota. Continue?")) {
@@ -741,6 +860,27 @@
 
   // Open the job's folder in Explorer — the shortest path from "the autofill
   // missed the upload box" to "here are the files".
+  document.addEventListener("change", function (ev) {
+    var box = ev.target.closest("input.pick");
+    if (!box) { return; }
+    if (box.checked) { state.picked[box.dataset.job] = true; } else { delete state.picked[box.dataset.job]; }
+    box.closest(".job").classList.toggle("picked", box.checked);
+    renderJobPicks();
+  });
+  function pickWhere(test) {
+    state.picked = {};
+    state.approved.forEach(function (j) { if (test(j)) { state.picked[j.fingerprint] = true; } });
+    renderApproved();
+  }
+  document.getElementById("pick-all").addEventListener("click", function () {
+    pickWhere(function () { return true; });
+  });
+  document.getElementById("pick-untailored").addEventListener("click", function () {
+    pickWhere(function (j) { return !j.tailored; });
+  });
+  document.getElementById("pick-none").addEventListener("click", function () {
+    pickWhere(function () { return false; });
+  });
   document.addEventListener("click", function (ev) {
     var btn = ev.target.closest("button.reveal");
     if (!btn) { return; }

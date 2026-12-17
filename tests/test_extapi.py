@@ -96,6 +96,23 @@ def test_the_right_token_is_accepted(client):
     assert client.get("/ext/ping", headers=AUTH).status_code == 200
 
 
+def test_extension_preflight_is_allowed_and_web_origins_are_not(client):
+    ext_origin = "chrome-extension://abcdefghijklmnop"
+    pre = client.options("/ext/ping", headers={"Origin": ext_origin})
+    assert pre.status_code == 204
+    assert pre.headers["Access-Control-Allow-Origin"] == ext_origin
+    assert "Authorization" in pre.headers["Access-Control-Allow-Headers"]
+    assert pre.headers["Access-Control-Allow-Private-Network"] == "true"
+
+    ping = client.get("/ext/ping", headers={**AUTH, "Origin": ext_origin})
+    assert ping.status_code == 200
+    assert ping.headers["Access-Control-Allow-Origin"] == ext_origin
+
+    evil = client.options("/ext/ping", headers={"Origin": "https://evil.example"})
+    assert evil.status_code == 401
+    assert "Access-Control-Allow-Origin" not in evil.headers
+
+
 def test_the_token_survives_a_restart(tmp_path):
     path = tmp_path / ".jobpipe-token"
     first = extapi.load_or_create_token(path)
@@ -226,3 +243,50 @@ def test_servable_path_refuses_a_name_outside_the_allowlist(config, tmp_path):
     row = Row(output_dir=str(tmp_path))
     assert extapi.servable_path(row, "config.yaml") is None
     assert extapi.servable_path(row, "../config.yaml") is None
+
+
+# -- the same answers as Apply -------------------------------------------
+
+class FakeWriter:
+    def complete(self, system, prompt, schema, max_tokens=None):
+        questions = [line[2:] for line in prompt.splitlines() if line.startswith("- ")]
+        return schema(answers=[{"question": q, "answer": "I like radar."} for q in questions])
+
+
+@pytest.fixture
+def models(monkeypatch):
+    from types import SimpleNamespace
+
+    from jobpipe import onboarding, resume
+
+    monkeypatch.setattr(onboarding, "backend_for", lambda config, wanted: (FakeWriter(), "fake"))
+    monkeypatch.setattr(resume, "load", lambda path: SimpleNamespace(full_text=lambda: "MSc"))
+
+
+def test_plan_answers_like_apply_does(client, config, tmp_path, models):
+    fp = seed(config, tmp_path)
+    body = {"job": fp, "fields": [
+        field(id="jp-1", tag="select", label="Highest degree",
+              options=[{"text": "Choose", "value": ""}, {"text": "Bachelor", "value": "b"},
+                       {"text": "Master", "value": "m"}]),
+        field(id="jp-2", type="radio", name="lic", label="Ja", group="Führerschein?"),
+        field(id="jp-3", type="radio", name="lic", label="Nein", group="Führerschein?"),
+        field(id="jp-4", tag="textarea", type="textarea", required=True,
+              label="What draws you to this team?"),
+        field(id="jp-5", required=True, label="Gehaltsvorstellung"),
+    ]}
+    plan = client.post("/ext/plan", json=body, headers=AUTH).get_json()
+    by_id = {a["id"]: a for a in plan["actions"]}
+    assert by_id["jp-1"]["action"] == "unmatched"  # nothing knows it: yours
+    assert "jp-2" not in by_id  # a radio group nothing knows is left alone
+    assert (by_id["jp-4"]["value"], by_id["jp-4"]["by"]) == ("I like radar.", "ai")
+    assert by_id["jp-5"]["action"] != "filled"  # salary: never by a model
+    assert plan["needs"] == ["Gehaltsvorstellung"]
+    assert plan["drafted"] == 1
+
+
+def test_without_a_job_no_cloud_model_is_asked(client, models):
+    body = {"fields": [field(id="jp-1", tag="textarea", type="textarea",
+                             label="What draws you to this team?")]}
+    plan = client.post("/ext/plan", json=body, headers=AUTH).get_json()
+    assert plan["actions"][0]["action"] == "unmatched"

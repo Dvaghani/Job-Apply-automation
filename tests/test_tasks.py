@@ -173,17 +173,17 @@ def test_a_waiting_command_is_answerable_from_the_dashboard():
     assert task.returncode == 0
 
 
-def test_one_command_at_a_time():
+def test_one_command_at_a_time_per_lane():
     runner = waiter_runner()
     task = runner.start("apply", {"jobs": [FP]})
     assert wait_until(lambda: "Press Enter" in task.read()[0])
 
     with pytest.raises(TaskError, match="still running"):
-        runner.start("ingest")
+        runner.start("browser")  # applying: one at a time
 
     runner.send(task.id)
     assert wait_until(lambda: not task.running)
-    runner.start("stats")  # the slot is free again
+    runner.start("browser")  # the slot is free again
 
 
 def test_stop_ends_a_waiting_command():
@@ -222,3 +222,26 @@ def test_history_is_bounded(monkeypatch):
         ids.append(task.id)
     assert runner.get(ids[0]) is None
     assert runner.get(ids[-1]) is not None
+
+
+def test_applying_runs_beside_the_pipeline(tmp_path):
+    """Tailor or Ingest running must not lock you out of applying."""
+    import sys
+
+    from jobpipe import tasks
+
+    sleeper = tmp_path / "child.py"
+    sleeper.write_text("import time\ntime.sleep(5)\n", encoding="utf-8")
+    runner = tasks.Runner(cli=[sys.executable, str(sleeper)])
+    tailor = runner.start("tailor")
+    try:
+        apply = runner.start("apply", {"jobs": [FP]})
+        assert {t.id for t in runner.running_tasks()} == {tailor.id, apply.id}
+        assert runner.current("pipeline") is tailor and runner.current("apply") is apply
+        with pytest.raises(tasks.TaskError):
+            runner.start("score")           # the pipeline is still one at a time
+        with pytest.raises(tasks.TaskError):
+            runner.start("browser")         # and so is applying
+    finally:
+        for t in runner.running_tasks():
+            runner.stop(t.id)

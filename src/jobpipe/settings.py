@@ -135,7 +135,7 @@ SETTINGS: list[Setting] = [
 
     Setting(
         ("concurrency",), "Parallel workers", "int", "Model",
-        "How many jobs to score at once. Each call is its own process, so the "
+        "How many jobs to score or tailor at once. Each call is its own process, so the "
         "waiting overlaps — and on the CLI backends most of a call is startup. "
         "Raise it to go faster, lower it if the backend starts refusing on "
         "rate limits or quota.",
@@ -213,19 +213,6 @@ SETTINGS: list[Setting] = [
         ("apply", "wait_minutes"), "How long to wait for you (minutes)", "int", "Applying",
         "Then the job is set aside as Needs you, and the next one starts.",
         minimum=1, maximum=120, default="10",
-    ),
-    Setting(
-        ("apply", "local_model"), "Local model for drop-downs", "text", "Applying",
-        "An Ollama model on this computer, e.g. qwen2.5:7b. It picks drop-down "
-        "answers the rules don't know (degree, language level) from your profile, "
-        "for free, without it leaving your computer. Empty: those wait for you. "
-        "Its picks count as AI answers.",
-        placeholder="qwen2.5:7b", default="",
-    ),
-    Setting(
-        ("apply", "local_url"), "Ollama address", "url", "Applying",
-        "Where Ollama runs. Empty: on this computer, its usual address.",
-        placeholder="http://127.0.0.1:11434", default="",
     ),
     Setting(
         ("apply", "show_browser"), "Show the browser window", "bool", "Applying",

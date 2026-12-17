@@ -292,8 +292,8 @@
     <a href="#details">Your details</a>
   </nav>
   <p class="muted small" style="margin:-8px 0 22px">Writing style applies to the next
-    letter or resume, job search and filters to the next Ingest. The AI model section
-    applies after restarting the dashboard.</p>
+    letter or resume, job search and filters to the next Ingest. The AI model and
+    everything else apply as soon as you save, with no restart.</p>
 
   <!-- Writing style -->
   <section class="section" tabindex="-1" id="writing">
@@ -477,6 +477,19 @@
         <button type="submit" class="yes">Save details</button>
         <span class="muted small" id="details-note" role="status"></span></div>
     </form>
+    <h3 style="margin-top:22px">Your documents</h3>
+    <p class="desc">Your Arbeitszeugnis, certificates, transcripts: attached wherever a form asks
+      for "Zeugnisse", "Weitere Dokumente" or "Other documents". PDF, Word, ODT, JPG or PNG,
+      up to 10 MB each. Kept on this computer only.</p>
+    <ul id="doc-list">
+      {% for name in documents %}<li><span>{{ name }}</span>
+        <button type="button" class="small doc-remove" data-name="{{ name }}"
+                aria-label="Remove {{ name }}">Remove</button></li>
+      {% else %}<li class="muted">None yet.</li>{% endfor %}
+    </ul>
+    <div class="row"><label class="small">Add a document
+      <input type="file" id="doc-file" accept=".pdf,.doc,.docx,.odt,.jpg,.jpeg,.png"></label>
+      <span class="muted small" id="doc-note" role="status"></span></div>
   </section>
 
   <div class="savebar" id="savebar" hidden>
@@ -501,6 +514,44 @@
   var BACKEND_ALIASES = {{ backend_aliases | tojson }};
   var PROVIDERS = {{ mcp_providers | tojson }};
   function byId(id) { return document.getElementById(id); }
+
+  (function () {
+    var list = byId("doc-list"), input = byId("doc-file"), note = byId("doc-note");
+    if (!list) { return; }
+    function show(names) {
+      while (list.firstChild) { list.removeChild(list.firstChild); }
+      if (!names.length) {
+        var none = document.createElement("li");
+        none.className = "muted"; none.textContent = "None yet.";
+        list.appendChild(none);
+      }
+      names.forEach(function (name) {
+        var li = document.createElement("li"), span = document.createElement("span");
+        var drop = document.createElement("button");
+        span.textContent = name;
+        drop.type = "button"; drop.className = "small doc-remove"; drop.textContent = "Remove";
+        drop.setAttribute("data-name", name); drop.setAttribute("aria-label", "Remove " + name);
+        li.appendChild(span); li.appendChild(document.createTextNode(" ")); li.appendChild(drop);
+        list.appendChild(li);
+      });
+    }
+    input.addEventListener("change", function () {
+      if (!input.files.length) { return; }
+      var data = new FormData();
+      data.append("file", input.files[0]);
+      note.textContent = "Uploading…";
+      fetch("/api/documents", { method: "POST", body: data }).then(unpack).then(function (d) {
+        show(d.documents); note.textContent = "Added."; input.value = "";
+      }, function (e) { note.textContent = e.message; });
+    });
+    list.addEventListener("click", function (ev) {
+      var name = ev.target.getAttribute && ev.target.getAttribute("data-name");
+      if (!name) { return; }
+      post("/api/documents/remove", { name: name }).then(function (d) {
+        show(d.documents); note.textContent = "Removed.";
+      }, function (e) { note.textContent = e.message; });
+    });
+  })();
 
   (function () {
     var form = byId("details-form");
@@ -1332,7 +1383,7 @@
         });
         good.push((hasWriting ? "Settings saved, " : "Saved. ") + (atIngest
           ? (hasWriting ? "the" : "The") + " next Ingest uses them."
-          : (hasWriting ? "restart" : "Restart") + " the dashboard to apply them."));
+          : (hasWriting ? "in" : "In") + " use from now on."));
       } else if (results[1].error) {
         bad.push("Settings not saved: " + sentence(results[1].error.message));
       }

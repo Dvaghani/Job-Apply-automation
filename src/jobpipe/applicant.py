@@ -19,6 +19,14 @@ class Applicant:
     fields: dict = field(default_factory=dict)
     answers: dict = field(default_factory=dict)
     fill_eeo: bool = False
+    # Your own files for "Zeugnisse" / "Other documents" uploads.
+    documents: list = field(default_factory=list)
+
+    def with_documents(self, attachments: dict) -> dict:
+        """`attachments` plus your documents, for the upload fields asking for them."""
+        if not self.documents:
+            return attachments
+        return {**attachments, "other_documents": list(self.documents)}
 
     def value_for(self, key: str) -> str | None:
         """The value to type into a field of this kind, or None to skip."""
@@ -56,7 +64,8 @@ class Applicant:
 # Salary and start date are not among them: they change from job to job,
 # so you type them on each form.
 DETAILS: tuple[tuple[str, str], ...] = (
-    ("first_name", "First name"), ("last_name", "Last name"),
+    ("first_name", "First name"), ("middle_name", "Middle or second first name"),
+    ("last_name", "Last name"),
     ("email", "Email"), ("phone", "Phone"),
     ("address", "Street and number"), ("postal_code", "Postal code"),
     ("city", "City"), ("country", "Country"),
@@ -95,7 +104,7 @@ def save_details(path: str | Path, values: dict) -> None:
                 continue
             value = " ".join(str(value or "").split())[:300]
             if value:
-                fields[key] = value
+                fields[key] = as_text(value)
             elif key in fields:
                 del fields[key]
 
@@ -115,9 +124,18 @@ def remember(path: str | Path, answers: dict[str, str]) -> None:
         for question, answer in answers.items():
             question, answer = " ".join(str(question).split()), str(answer).strip()
             if question and answer:
-                bank[question[:200]] = answer
+                bank[question[:200]] = as_text(answer)
 
     _rewrite(path, change)
+
+
+def as_text(value: str):
+    """`value` as YAML keeps it: quoted where a bare word would read back as
+    something else ("No" as false, "0049…" as a number, "2024-01-01" as a date)."""
+    if isinstance(yaml.safe_load(value), str):
+        return value
+    from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+    return DoubleQuotedScalarString(value)
 
 
 def _rewrite(path: str | Path, change) -> None:
@@ -164,8 +182,11 @@ def load(path: str | Path) -> Applicant:
     if not isinstance(answers, dict):
         raise ApplicantError(f"{p}: `answers` must be a mapping.")
 
+    from . import documents
+
     return Applicant(
         fields=fields,
         answers=answers,
         fill_eeo=bool(data.get("fill_self_identification", False)),
+        documents=documents.listed(p),
     )

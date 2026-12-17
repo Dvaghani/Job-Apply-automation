@@ -13,6 +13,8 @@ import logging
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -1066,6 +1068,18 @@ def rerender(config, conn, fingerprints: list[str]) -> dict:
     return {"rerendered": done, "skipped": skipped, "failed": failed}
 
 
+@dataclass(frozen=True)
+class _Prepared:
+    """One job, ready for its model call."""
+
+    fingerprint: str
+    row: object
+    language: str
+    brief: str
+    extra: list
+    job_resume: object
+
+
 def run(
     config,
     conn,
@@ -1109,54 +1123,84 @@ def run(
     from .enrich import before_tailoring
     before_tailoring(config, conn, fingerprints)
 
+    # Everything a job needs before its model call, read here on this thread:
+    # the database connection belongs to it, and a master is translated at
+    # most once, before any worker could ask for it.
+    prepared = []
     for fingerprint in fingerprints:
         row = db.get(conn, fingerprint)
         if row is None:
             log.error("no such job: %s", fingerprint)
             failed += 1
             continue
-
         language = (language_mod.of_posting(row, config.language or "en")
                     if chosen == language_mod.AUTO else chosen)
         try:
             resume, brief = materials(language)
-            extra = skills_mod.not_listed(resume, skills_mod.chosen(row))
-            job_resume = skills_mod.with_skills(resume, extra, language)
-            result = tailor_one(
-                backend, job_resume, row, cover_letter, language, brief, writing, extra
-            )
         except (LLMError, ResumeError, ConfigError) as exc:
             log.error("tailoring failed for %s @ %s: %s", row["title"], row["company"], exc)
             failed += 1
             continue
+        extra = skills_mod.not_listed(resume, skills_mod.chosen(row))
+        job_resume = skills_mod.with_skills(resume, extra, language)
+        prepared.append(_Prepared(fingerprint, row, language, brief, extra, job_resume))
 
-        # The company name and title are legitimate context for a cover
-        # letter, and often appear nowhere in the description text.
-        job_text = " ".join(
-            filter(None, [row["company"], row["title"], row["description"], brief,
-                          writing_mod.allowed_context(writing)])
-        )
-        findings = check_tailoring(job_resume, result, job_text, language, extra)
-        directory = output_dir(config.output_dir, row)
-        write_outputs(
-            directory, job_resume, result, row, findings, language, extra,
-            # Tailoring again keeps the style picked for this job.
-            saved_style(directory, language, default_style(config)),
-        )
-        db.mark_tailored(conn, fingerprint, str(directory))
-        conn.commit()
+    # Only the model calls run side by side ("Parallel workers", as for
+    # scoring). Rendering (pdflatex, Chromium) and the database stay on this
+    # thread, one job at a time, and each job is committed the moment it is
+    # done, so the dashboard shows it without waiting for the rest.
+    workers = max(1, min(int(getattr(config, "concurrency", 1) or 1), len(prepared) or 1))
+    if workers > 1:
+        log.info("tailoring %d at a time", workers)
+    total = len(prepared)
+    done = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {
+            pool.submit(tailor_one, backend, job.job_resume, job.row, cover_letter,
+                        job.language, job.brief, writing, job.extra): job
+            for job in prepared
+        }
+        for future in as_completed(futures):
+            job = futures[future]
+            row = job.row
+            done += 1
+            try:
+                result = future.result()
+            except (LLMError, ResumeError, ConfigError) as exc:
+                log.error("tailoring failed (%d/%d) for %s @ %s: %s", done, total,
+                          row["title"], row["company"], exc)
+                failed += 1
+                continue
 
-        tailored += 1
-        if findings:
-            flagged += 1
-            log.warning(
-                "%s @ %s: %d unverified claim(s) — see %s/%s",
-                row["title"], row["company"], len(findings), directory,
-                folder.NOTES,
+            # The company name and title are legitimate context for a cover
+            # letter, and often appear nowhere in the description text.
+            job_text = " ".join(
+                filter(None, [row["company"], row["title"], row["description"], job.brief,
+                              writing_mod.allowed_context(writing)])
             )
-            for finding in findings:
-                log.warning("    %s", finding)
-        else:
-            log.info("%s @ %s -> %s", row["title"], row["company"], directory)
+            findings = check_tailoring(job.job_resume, result, job_text, job.language,
+                                       job.extra)
+            directory = output_dir(config.output_dir, row)
+            write_outputs(
+                directory, job.job_resume, result, row, findings, job.language, job.extra,
+                # Tailoring again keeps the style picked for this job.
+                saved_style(directory, job.language, default_style(config)),
+            )
+            db.mark_tailored(conn, job.fingerprint, str(directory))
+            conn.commit()
+
+            tailored += 1
+            log.info("tailored %d/%d: %s @ %s", done, total, row["title"], row["company"])
+            if findings:
+                flagged += 1
+                log.warning(
+                    "%s @ %s: %d unverified claim(s) — see %s/%s",
+                    row["title"], row["company"], len(findings), directory,
+                    folder.NOTES,
+                )
+                for finding in findings:
+                    log.warning("    %s", finding)
+            else:
+                log.info("%s @ %s -> %s", row["title"], row["company"], directory)
 
     return {"tailored": tailored, "failed": failed, "flagged": flagged}

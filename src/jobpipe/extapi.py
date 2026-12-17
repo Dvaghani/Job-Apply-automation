@@ -23,6 +23,7 @@ import json
 import logging
 import secrets
 from pathlib import Path
+from urllib.parse import quote
 
 from flask import jsonify, request, send_file
 
@@ -175,13 +176,33 @@ def register(app, config: Config, token: str, conn_factory) -> None:
         # Constant-time: this is a secret, compare it like one.
         return bool(presented) and secrets.compare_digest(presented, token)
 
+    def extension_origin() -> str:
+        origin = request.headers.get("Origin", "")
+        if origin.startswith(("chrome-extension://", "moz-extension://", "safari-web-extension://")):
+            return origin
+        return ""
+
     @app.before_request
     def _require_token():
         if not request.path.startswith("/ext/"):
             return None
+        if request.method == "OPTIONS" and extension_origin():
+            return "", 204
         if not authorized():
             return jsonify(error="bad or missing extension token"), 401
         return None
+
+    @app.after_request
+    def _ext_cors(response):
+        if request.path.startswith("/ext/"):
+            origin = extension_origin()
+            if origin:
+                response.headers["Access-Control-Allow-Origin"] = origin
+                response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+                response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+                response.headers["Access-Control-Allow-Private-Network"] = "true"
+                response.headers.add("Vary", "Origin")
+        return response
 
     @app.get("/ext/ping")
     def ext_ping():
@@ -208,26 +229,73 @@ def register(app, config: Config, token: str, conn_factory) -> None:
             me = applicant_mod.load(config.applicant_path)
         except applicant_mod.ApplicantError as exc:
             return jsonify(error=str(exc)), 400
+        attachments = me.with_documents(attachments)
 
-        plans = [autofill.plan_field(f, me, attachments) for f in fields]
+        choices, unanswered = decide_for(row, fields, me, attachments, language)
+        chosen = {c.plan.id for c in choices}
         actions = []
-        for plan in plans:
-            action = {
-                "id": plan.id, "label": plan.label, "key": plan.key,
-                "action": plan.action, "how": plan.how, "value": plan.value,
-                "detail": plan.detail,
-            }
-            if plan.how == "file" and row is not None:
-                action["filename"] = Path(str(attachments[plan.value])).name
-                action["url"] = f"/ext/file/{row['fingerprint']}/{action['filename']}"
-                action["value"] = ""  # the bytes come from the URL, not from here
-            actions.append(action)
+        for choice in choices:
+            actions.append(action_for(choice.plan, row, attachments,
+                                      by=choice.by, question=choice.question))
+        for f in fields:  # the rest, so the panel can say why
+            if f.get("id") not in chosen and f.get("type") != "radio":
+                actions.append(action_for(autofill.plan_field(f, me, attachments), row,
+                                          attachments))
 
         return jsonify(
             actions=actions,
             filled=sum(1 for a in actions if a["action"] == "filled"),
+            drafted=sum(1 for a in actions if a.get("by") == "ai"),
+            needs=unanswered,
             note=note,
         )
+
+    def decide_for(row, fields, me, attachments, language):
+        """Apply's answer logic: your details, saved answers, and (with a job
+        picked) the model for open questions."""
+        from . import autoapply, onboarding
+        from .resume import load as load_resume
+
+        backend, resume_text, given = None, "", {}
+        if row is not None:
+            given = db.apply_answers(row)
+            try:
+                resume_text = load_resume(config.resume_for(language)).full_text()[:6000]
+                backend, _ = onboarding.backend_for(config, None)
+            except Exception as exc:  # fill what needs no model
+                log.warning("no model for open questions: %s", str(exc)[:160])
+        return autoapply.decide(fields, me, attachments, given, backend=backend, resume_text=resume_text, row=row)
+
+    def action_for(plan, row, attachments, by="", question=""):
+        action = {
+            "id": plan.id, "label": plan.label, "key": plan.key,
+            "action": plan.action, "how": plan.how, "value": plan.value,
+            "detail": plan.detail, "by": by, "question": question,
+        }
+        if plan.how == "file" and plan.action == "filled":
+            # The bytes come from these URLs, never inline.
+            if plan.value.startswith("other_documents"):
+                action["files"] = [{"filename": p.name, "url": f"/ext/doc/{quote(p.name)}"}
+                                   for p in attachments[plan.value]]
+            elif row is not None:
+                name = Path(str(attachments[plan.value])).name
+                action["files"] = [{"filename": name,
+                                    "url": f"/ext/file/{row['fingerprint']}/{name}"}]
+            if action.get("files"):
+                action["filename"], action["url"] = (action["files"][0]["filename"],
+                                                     action["files"][0]["url"])
+            action["value"] = ""
+        return action
+
+    @app.get("/ext/doc/<name>")
+    def ext_doc(name):
+        from . import documents
+
+        path = documents.find(config.applicant_path, name)
+        if path is None:
+            return jsonify(error="no such document"), 404
+        return send_file(path, mimetype=documents.TYPES.get(path.suffix.lower(),
+                                                            "application/octet-stream"))
 
     @app.get("/ext/file/<fingerprint>/<name>")
     def ext_file(fingerprint, name):

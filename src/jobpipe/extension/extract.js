@@ -68,6 +68,7 @@ function jobpipeExtractFields() {
       // For a radio button: whether it is picked, and the question its group
       // asks (its own label is only one of the answers).
       checked: !!el.checked,
+      multiple: !!el.multiple,
       group: type === 'radio' ? radioQuestion(el) : '',
     });
   });

@@ -57,14 +57,21 @@
   gap: 9px;
 }
 
-#jobpipe-panel .jp-job {
+/* !important: the panel sits inside someone else's page, and a careers
+   site's own `select { color: … }` must not make its text unreadable. */
+#jobpipe-panel .jp-job,
+#jobpipe-panel .jp-job option {
   width: 100%;
   padding: 6px 8px;
   font-size: 12.5px;
-  color: #ecebe8;
-  background: #16161a;
+  color: #ecebe8 !important;
+  -webkit-text-fill-color: #ecebe8 !important;
+  background: #16161a !important;
   border: 1px solid #3a3a42;
   border-radius: 6px;
+  color-scheme: dark;
+  opacity: 1 !important;
+  text-shadow: none !important;
 }
 
 #jobpipe-panel .jp-fill {
@@ -124,3 +131,5 @@
   cursor: pointer;
 }
 #jobpipe-panel .jp-opts:hover { color: #ecebe8; border-color: #55555f; }
+
+#jobpipe-panel .jp-row.jp-ai { color: #c4b5fd; font-weight: 600; }

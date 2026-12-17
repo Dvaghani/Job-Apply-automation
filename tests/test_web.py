@@ -61,8 +61,12 @@ class FakeRunner:
     def get(self, task_id):
         return self.task if self.task and self.task.id == task_id else None
 
-    def current(self):
+    def current(self, lane=None):
         return self.task if self.task and self.task.running else None
+
+    def running_tasks(self):
+        task = self.current()
+        return [task] if task else []
 
     def send(self, task_id, text="\n"):
         if self.get(task_id) is None:
@@ -448,8 +452,22 @@ def test_saving_writes_the_file(editable):
     resp = client.post("/api/settings", json={"values": {"min_score": 42}})
     body = resp.get_json()
     assert body["changed"] == ["min_score"]
-    assert body["restart_required"] is True
+    assert body["restart_required"] is False
     assert "min_score: 42" in path.read_text(encoding="utf-8")
+
+
+def test_a_saved_setting_is_used_without_a_restart(editable):
+    """The model, the score bar … apply at once: the dashboard reads the file again."""
+    client, path = editable
+    client.post("/api/settings", json={"values": {"min_score": 42}})
+    assert client.get("/api/state").get_json()["min_score"] == 42
+    # Edited by hand, too.
+    import os, time
+    text = path.read_text(encoding="utf-8").replace("min_score: 42", "min_score: 55")
+    path.write_text(text, encoding="utf-8")
+    later = time.time() + 5
+    os.utime(path, (later, later))
+    assert client.get("/api/state").get_json()["min_score"] == 55
 
 
 def test_saving_a_bad_value_is_a_400_and_changes_nothing(editable):

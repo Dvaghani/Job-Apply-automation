@@ -46,7 +46,7 @@ def make_site() -> Flask:
 
     @app.post("/done")
     def done():
-        SENT.append(dict(request.form))
+        SENT.append({**request.form, **{k: f.filename for k, f in request.files.items()}})
         return PAGE.format(body="<h1>Vielen Dank für Ihre Bewerbung!</h1>")
 
     @app.get("/captcha-then-form")
@@ -72,6 +72,21 @@ def make_site() -> Flask:
     @app.get("/radios")
     def radios():
         return RADIOS.replace("VISA", VISA if request.args.get("visa") else "")
+
+    @app.get("/framed")
+    def framed():
+        # The career site's page, with its form in a frame (as SAP SuccessFactors does).
+        return PAGE.format(body='<h1>Careers</h1><iframe src="/apply/1" width="800" '
+                                'height="600"></iframe>')
+
+    @app.get("/uploads")
+    def uploads():
+        return PAGE.format(body="""
+          <form action="/done" method="post" enctype="multipart/form-data">
+            <label for="cv">Der Lebenslauf in der Anlage</label><input id="cv" type="file" name="cv">
+            <label for="a1">Weitere Anhänge</label><input id="a1" type="file" name="a1">
+            <label for="a2">Weitere Anhänge 2</label><input id="a2" type="file" name="a2">
+            <button type="submit">Senden</button></form>""")
 
     @app.get("/degree")
     def degree():
@@ -248,42 +263,10 @@ def test_the_record_of_a_try(tmp_path):
     assert json.loads(row["apply_answers"]) == {}
 
 
-class Picker:
-    """A local model that knows the candidate has a master's degree."""
-
-    def __init__(self):
-        self.asked = []
-
-    def pick(self, question, options, profile):
-        self.asked.append((question, options))
-        assert "Ada" in profile
-        return "Master" if "Master" in options else None
-
-
-def test_a_local_model_picks_an_unknown_drop_down(browser, site):
-    SENT.clear()
-    picker = Picker()
-    out = go(browser, f"{site}/degree", picker=picker, send=True,
-             opts=autoapply.Options(check_drafts=False))
-    assert out.state == autoapply.SENT, out.issues
-    assert SENT == [{"degree": "m", "gender": ""}]
-    # Never offered the placeholder, never asked about self-identification.
-    assert picker.asked == [("Höchster Bildungsabschluss", ["Bachelor", "Master"])]
-    assert out.answers["Höchster Bildungsabschluss"] == {"answer": "Master", "by": "ai"}
-
-
-def test_without_a_local_model_the_drop_down_waits_for_you(browser, site):
+def test_an_unknown_drop_down_waits_for_you(browser, site):
     out = go(browser, f"{site}/degree", send=True)
     assert out.state == autoapply.NEEDS_YOU
     assert out.answers["Höchster Bildungsabschluss"] == {"answer": "", "by": "you"}
-
-
-def test_a_down_local_model_is_no_answer(browser, site):
-    from jobpipe.localai import from_settings
-
-    dead = from_settings("qwen2.5:7b", "http://127.0.0.1:9")  # nothing listens there
-    out = go(browser, f"{site}/degree", picker=dead, send=True)
-    assert out.state == autoapply.NEEDS_YOU
 
 
 def test_it_waits_while_you_solve_a_captcha_then_carries_on(browser, site, monkeypatch):
@@ -330,40 +313,15 @@ VISA = """<fieldset><legend>Do you need a visa to work here?</legend>
       <label><input type="radio" name="visa" value="n"> No</label></fieldset>"""
 
 
-class Knows:
-    """A local model that knows the candidate drives and speaks fluent English."""
-
-    def __init__(self):
-        self.asked = []
-
-    def pick(self, question, options, profile):
-        self.asked.append((question, options))
-        return {"Haben Sie einen Führerschein Klasse B?": "Ja",
-                "How good is your English?": "Fluent"}.get(question)
-
-
-def test_a_local_model_answers_radio_buttons(browser, site):
-    SENT.clear()
-    picker = Knows()
-    out = go(browser, f"{site}/radios", picker=picker, send=True,
-             opts=autoapply.Options(check_drafts=False))
-    assert out.state == autoapply.SENT, out.issues
-    assert SENT == [{"licence": "ja", "english": "fluent"}]
-    assert picker.asked == [("Haben Sie einen Führerschein Klasse B?", ["Ja", "Nein"]),
-                            ("How good is your English?", ["Basic", "Fluent"])]
-    assert out.answers["How good is your English?"] == {"answer": "Fluent", "by": "ai"}
-
-
 def test_radio_questions_only_you_can_answer_wait_for_you(browser, site):
-    picker = Knows()
-    out = go(browser, f"{site}/radios?visa=1", picker=picker, send=True)
+    out = go(browser, f"{site}/radios?visa=1", send=True)
     assert out.state == autoapply.NEEDS_YOU
     assert out.answers["Do you need a visa to work here?"] == {"answer": "", "by": "you"}
-    assert all("visa" not in q for q, _ in picker.asked)  # never asked
     # Your answer, given on the dashboard, goes through.
     SENT.clear()
-    out = go(browser, f"{site}/radios?visa=1", picker=picker, send=True,
-             given={"Do you need a visa to work here?": "No"},
+    out = go(browser, f"{site}/radios?visa=1", send=True,
+             given={"Do you need a visa to work here?": "No", "Haben Sie einen Führerschein Klasse B?": "Ja",
+                    "How good is your English?": "Fluent"},
              opts=autoapply.Options(check_drafts=False))
     assert out.state == autoapply.SENT, out.issues
     assert SENT[0]["visa"] == "n"
@@ -379,3 +337,28 @@ def test_saved_answers_pick_radio_buttons_without_a_model(browser, site):
         page.close()
     assert out.state == autoapply.SENT, out.issues
     assert SENT == [{"licence": "ja", "english": "fluent"}]
+
+
+def test_a_form_inside_a_frame_is_filled_and_sent(browser, site):
+    SENT.clear()
+    out = go(browser, f"{site}/framed", backend=Writer(), send=True,
+             opts=autoapply.Options(check_drafts=False))
+    assert out.state == autoapply.SENT, out.issues
+    assert SENT[0]["first_name"] == "Ada"
+
+
+def test_documents_go_one_per_attachment_field(browser, site, tmp_path):
+    SENT.clear()
+    docs = []
+    for name in ("Arbeitszeugnis.pdf", "Zertifikat.pdf"):
+        (tmp_path / name).write_bytes(b"%PDF-1.4 fake")
+        docs.append(tmp_path / name)
+    me = Applicant(fields=ME.fields, documents=docs)
+    page = browser.new_page()
+    try:
+        out = autoapply.apply_one(page, job(f"{site}/uploads"), me,
+                                  autoapply.Options(), send=True)
+    finally:
+        page.close()
+    assert out.state == autoapply.SENT, out.issues
+    assert SENT[0]["a1"] == "Arbeitszeugnis.pdf" and SENT[0]["a2"] == "Zertifikat.pdf"

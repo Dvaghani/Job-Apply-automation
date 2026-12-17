@@ -33,7 +33,6 @@ from pydantic import BaseModel, Field
 from . import folder
 from .applicant import Applicant
 from .fieldmap import classify, is_credential, is_eeo
-from .localai import LocalAIError, profile_text
 from .autofill import (
     FieldPlan, apply_form_url, choose_option, extract_fields, gather_attachments,
     plan_field, resolve_posting, _apply as apply_plan,
@@ -98,9 +97,6 @@ class Options:
     # Watch every application, not only the first ones.
     watch_always: bool = False
     browser: str = "chromium"
-    # An Ollama model on this machine that picks unknown drop-downs; "" = none.
-    local_model: str = ""
-    local_url: str = ""  # "" = Ollama's own address on this machine
     # At a CAPTCHA or a sign-in, keep the form open (window shown) and wait
     # this long for you to do it, then carry on. 0 = set the job aside.
     wait_for_you: bool = True
@@ -130,8 +126,6 @@ def options(config) -> Options:
         watch_always=bool(raw.get("watch_always", base.watch_always)),
         browser=str(raw.get("browser") or base.browser).lower()
         if str(raw.get("browser") or base.browser).lower() in BROWSERS else base.browser,
-        local_model=str(raw.get("local_model") or "").strip(),
-        local_url=str(raw.get("local_url") or "").strip(),
         wait_for_you=bool(raw.get("wait_for_you", base.wait_for_you)),
         wait_minutes=number("wait_minutes", 1, 120),
     )
@@ -290,7 +284,21 @@ _SOLVED_JS = """() => [...document.querySelectorAll(
 
 
 def has_login(page) -> bool:
-    return any(f["type"] == "password" for f in extract_fields(page))
+    return any(f["type"] == "password" for f in form_frame(page)[1])
+
+
+def form_frame(page):
+    """The frame holding the form, and its fields. Plenty of career sites
+    (SAP SuccessFactors, TKMS …) put the form in a frame inside the page."""
+    best, fields = page.main_frame, []
+    for frame in page.frames:
+        try:
+            found = extract_fields(frame)
+        except Exception:  # a frame mid-navigation, or one we may not read
+            continue
+        if len(found) > len(fields):
+            best, fields = frame, found
+    return best, fields
 
 
 def wait_for_person(page, what: str, minutes: int, title: str = "",
@@ -316,7 +324,7 @@ def wait_for_person(page, what: str, minutes: int, title: str = "",
             if page.is_closed():
                 return False
             page.wait_for_load_state("domcontentloaded", timeout=10_000)
-            if not still(page) or DONE.search(page.inner_text("body")[:20_000]):
+            if not still(page) or DONE.search(page_text(page)):
                 return True
         except Exception:
             continue  # mid-navigation: look again
@@ -432,7 +440,7 @@ def is_open_question(f: dict) -> bool:
 
 def apply_one(page, row, applicant: Applicant, opts: Options, *, backend=None,
               resume_text: str = "", given: dict | None = None,
-              send: bool | None = None, language: str = "en", picker=None) -> Outcome:
+              send: bool | None = None, language: str = "en") -> Outcome:
     """Fill a job's form page by page; send it if `send` (default: settings).
 
     `given` holds answers you typed for this job, question -> text. They win
@@ -441,7 +449,8 @@ def apply_one(page, row, applicant: Applicant, opts: Options, *, backend=None,
     given = dict(given or {})
     send = opts.send if send is None else send
     output_dir = Path(row["output_dir"]) if row["output_dir"] else None
-    attachments = gather_attachments(output_dir, language) if output_dir else {}
+    attachments = applicant.with_documents(
+        gather_attachments(output_dir, language) if output_dir else {})
     outcome = Outcome(state=NEEDS_YOU)
 
     url = apply_form_url(row["url"])
@@ -462,7 +471,7 @@ def apply_one(page, row, applicant: Applicant, opts: Options, *, backend=None,
         outcome.url = page.url
         screenshot(page, output_dir, n)
         try:
-            if n > 1 and DONE.search(page.inner_text("body")[:20_000]):
+            if n > 1 and DONE.search(page_text(page)):
                 outcome.state = SENT  # you sent it yourself while jobpipe waited
                 return outcome
         except Exception:
@@ -477,7 +486,7 @@ def apply_one(page, row, applicant: Applicant, opts: Options, *, backend=None,
                                         "jobpipe's browser and finish it yourself."))
             return outcome
 
-        fields = extract_fields(page)
+        form, fields = form_frame(page)
         if any(f["type"] == "password" for f in fields):
             if waiting and wait_for_person(page, "login", opts.wait_minutes,
                                            row["title"] or ""):
@@ -510,14 +519,14 @@ def apply_one(page, row, applicant: Applicant, opts: Options, *, backend=None,
                 return outcome
             continue
 
-        open_left = _fill(page, fields, applicant, attachments, given, outcome,
-                          backend, resume_text, row, opts, picker)
+        open_left = _fill(form, fields, applicant, attachments, given, outcome,
+                          backend, resume_text, row, opts)
         if open_left:
             outcome.issues.append(Issue(
                 "answers", "Questions only you can answer.", open_left))
         drafts = [q for q, a in outcome.answers.items() if a["by"] == "ai"]
 
-        step = step_button(page)
+        step = step_button(form)
         if step is None:
             outcome.issues.append(Issue("stuck", "No Next or Submit button found on this page."))
             return outcome
@@ -525,7 +534,7 @@ def apply_one(page, row, applicant: Applicant, opts: Options, *, backend=None,
         if open_left:
             return outcome
         if kind == "next":
-            page.locator(f'[data-jobpipe-button="{button}"]').click()
+            form.locator(f'[data-jobpipe-button="{button}"]').click()
             page.wait_for_load_state("domcontentloaded")
             page.wait_for_timeout(SETTLE_MS)
             continue
@@ -536,15 +545,15 @@ def apply_one(page, row, applicant: Applicant, opts: Options, *, backend=None,
         if not send:
             outcome.state = READY
             return outcome
-        before = page.url
-        page.locator(f'[data-jobpipe-button="{button}"]').click()
+        before = form.url
+        form.locator(f'[data-jobpipe-button="{button}"]').click()
         try:
             page.wait_for_load_state("domcontentloaded", timeout=20_000)
         except Exception:
             pass
         page.wait_for_timeout(3 * SETTLE_MS)
         screenshot(page, output_dir, n + 1)
-        if _sent(page, before):
+        if _sent(page, before, form):
             outcome.state = SENT
             outcome.url = page.url
             return outcome
@@ -556,73 +565,133 @@ def apply_one(page, row, applicant: Applicant, opts: Options, *, backend=None,
     return outcome
 
 
-def _sent(page, before: str) -> bool:
-    try:
-        text = page.inner_text("body")[:20_000]
-    except Exception:
-        text = ""
-    if DONE.search(text):
+def page_text(page) -> str:
+    """The visible text of the page and its frames."""
+    parts = []
+    for frame in page.frames:
+        try:
+            parts.append(frame.inner_text("body")[:20_000])
+        except Exception:
+            continue
+    return "\n".join(parts)
+
+
+def _sent(page, before: str, form=None) -> bool:
+    if DONE.search(page_text(page)):
         return True
     # Left the form, and the form is gone: most portals land on a thank-you page.
-    return page.url != before and not extract_fields(page)
+    where = form if form is not None else page
+    try:
+        moved = where.url != before
+    except Exception:
+        moved = True
+    return moved and not form_frame(page)[1]
 
 
-def _fill(page, fields, applicant, attachments, given, outcome, backend,
-          resume_text, row, opts, picker=None) -> list[str]:
-    """Fill one page. Returns the required questions still unanswered."""
-    pending: list[dict] = []
-    profile = None
+@dataclass
+class Choice:
+    """What one field gets, and who decided: "you", "ai", or "" (your details)."""
+
+    plan: FieldPlan
+    question: str = ""
+    answer: str = ""
+    by: str = ""
+
+
+def decide(fields, applicant, attachments, given=None, *, backend=None,
+           resume_text: str = "", row=None) -> tuple[list[Choice], list[str]]:
+    """What to put in every field of one page. No browser, so the extension
+    and Apply share it. Returns the choices, and the required questions
+    nothing could answer.
+
+    The order, per field: your answer for this job, your details and saved
+    answers, then the model for open questions. What only you know is never
+    given to the model; a drop-down or radio button nothing knows is yours.
+    """
+    given = dict(given or {})
+    choices: list[Choice] = []
+    unanswered: list[str] = []
+    spread_documents(fields, attachments)
+    def need(question: str) -> None:
+        if question and question not in unanswered:
+            unanswered.append(question)
+
     groups = radio_groups(fields)
     for question, buttons in groups.items():
-        if profile is None and picker is not None:
-            profile = profile_text(applicant, resume_text)
-        _answer_radios(page, question, buttons, applicant, given, outcome, picker, profile)
+        choice = _radio_choice(question, buttons, applicant, given)
+        if choice is not None:
+            choices.append(choice)
+        elif any(b.get("required") for b in buttons) and not any(b.get("checked") for b in buttons):
+            need(question)
     grouped = {id(f) for buttons in groups.values() for f in buttons}
+
+    pending: list[dict] = []
     for f in fields:
         if id(f) in grouped:
             continue
         question = f.get("label") or f.get("ariaLabel") or f.get("placeholder") or ""
         if question in given:
-            plan = plan_field(f, Applicant(fields={}, answers={question: given[question]}), attachments)
-        else:
-            plan = plan_field(f, applicant, attachments)
+            plan = plan_field(f, Applicant(fields={}, answers={question: given[question]}),
+                              attachments)
+            if plan.action == "filled":
+                choices.append(Choice(plan, question, given[question], "you"))
+                continue
+        plan = plan_field(f, applicant, attachments)
         if plan.action == "filled":
-            _try(page, plan, attachments)
-            if question in given:
-                outcome.answers[question] = {"answer": given[question], "by": "you"}
+            choices.append(Choice(plan))
             continue
-        if (picker is not None and plan.action == "unmatched" and f.get("tag") == "select"
-                and question and not YOURS.search(question)
-                and not is_eeo(plan.key) and not is_credential(plan.key, f.get("type", ""))):
-            if profile is None:
-                profile = profile_text(applicant, resume_text)
-            chosen = _pick(picker, question, f, profile)
-            if chosen:
-                picked = plan_field(f, Applicant(fields={}, answers={question: chosen}),
-                                    attachments)
-                if picked.action == "filled" and _try(page, picked, attachments):
-                    outcome.answers[question] = {"answer": chosen, "by": "ai"}
-                    continue
         if plan.action == "unmatched" and is_open_question(f) and not YOURS.search(question):
             pending.append(f)
         elif f.get("required") and plan.key != "password" and not (f.get("value") or "").strip():
             if f["type"] not in ("checkbox", "radio") or f.get("tag") == "select":
-                pending_question = question or f.get("name") or "(unlabelled field)"
-                outcome.answers.setdefault(pending_question, {"answer": "", "by": "you"})
+                need(question or f.get("name") or "(unlabelled field)")
 
     if pending:
         questions = [f.get("label") or f.get("ariaLabel") for f in pending]
-        drafted = draft_answers(backend, resume_text, row, questions)
+        drafted = (draft_answers(backend, resume_text, row, questions)
+                   if backend is not None and row is not None else {})
         for f, question in zip(pending, questions):
             answer = drafted.get(question)
-            if not answer:
-                if f.get("required"):
-                    outcome.answers.setdefault(question, {"answer": "", "by": "you"})
-                continue
-            plan = plan_field(f, Applicant(fields={}, answers={question: answer}), attachments)
-            if plan.action == "filled" and _try(page, plan, attachments):
-                outcome.answers[question] = {"answer": answer, "by": "ai"}
+            plan = (plan_field(f, Applicant(fields={}, answers={question: answer}), attachments)
+                    if answer else None)
+            if plan is not None and plan.action == "filled":
+                choices.append(Choice(plan, question, answer, "ai"))
+            elif f.get("required"):
+                need(question)
+    return choices, unanswered
 
+
+def spread_documents(fields, attachments: dict) -> None:
+    """Several single-file "Weitere Anhänge" fields: one of your documents
+    each, in order, instead of the first one in all of them. Each such field
+    gets its own key in `attachments` ("other_documents:2" …)."""
+    docs = attachments.get("other_documents")
+    if not isinstance(docs, list) or len(docs) < 2:
+        return
+    singles = [f for f in fields if f.get("type") == "file" and not f.get("multiple")
+               and classify(label=f.get("label", ""), name=f.get("name", ""),
+                            aria_label=f.get("ariaLabel", ""),
+                            field_type="file") == "other_documents"]
+    for n, f in enumerate(singles[1:], start=2):
+        if n > len(docs):
+            break
+        attachments[f"other_documents:{n}"] = [docs[n - 1]]
+        f["jobpipe_kind"] = f"other_documents:{n}"
+
+
+def _fill(page, fields, applicant, attachments, given, outcome, backend,
+          resume_text, row, opts) -> list[str]:
+    """Fill one page. Returns the required questions still unanswered."""
+    choices, unanswered = decide(fields, applicant, attachments, given,
+                                 backend=backend, resume_text=resume_text, row=row)
+    for choice in choices:
+        done = _try(page, choice.plan, attachments)
+        if choice.by and done:
+            outcome.answers[choice.question] = {"answer": choice.answer, "by": choice.by}
+        elif choice.by and choice.question:
+            unanswered.append(choice.question)
+    for question in unanswered:
+        outcome.answers.setdefault(question, {"answer": "", "by": "you"})
     return [q for q, a in outcome.answers.items() if not a["answer"]]
 
 
@@ -635,61 +704,35 @@ def radio_groups(fields) -> dict[str, list[dict]]:
     return {buttons[0]["group"]: buttons for buttons in by_name.values() if len(buttons) > 1}
 
 
-def _answer_radios(page, question, buttons, applicant, given, outcome, picker, profile):
-    """Pick one button of a group: your answer, then the answer bank, then the local model."""
+def _radio_choice(question, buttons, applicant, given):
+    """One button of a group: your answer for this job, then your saved answers."""
     if any(b.get("checked") for b in buttons):
-        return  # already answered, by you or the portal
-    required = any(b.get("required") for b in buttons)
+        return None  # already answered, by you or the portal
     choices = [{"text": b.get("label") or "", "value": b["id"]} for b in buttons
                if (b.get("label") or "").strip()]
     key = classify(label=question, name=buttons[0].get("name", ""), placeholder="",
                    aria_label="", field_type="radio")
+    if question in given:
+        found = _button(choices, given[question], question, "you")
+        if found is not None:
+            return found
     if YOURS.search(question) or is_eeo(key) or is_credential(key, "radio"):
-        if question in given:
-            _check(page, choices, given[question], question, "you", outcome)
-        elif required:
-            outcome.answers.setdefault(question, {"answer": "", "by": "you"})
-        return
-    if question in given and _check(page, choices, given[question], question, "you", outcome):
-        return
+        return None
     known = applicant.answer_for(question)
-    if known and _check(page, choices, known, question, None, outcome):
-        return
-    if picker is not None and choices:
-        try:
-            chosen = picker.pick(question, [c["text"] for c in choices], profile or "")
-        except LocalAIError as exc:
-            log.warning("%s", str(exc)[:200])
-            chosen = None
-        if chosen and _check(page, choices, chosen, question, "ai", outcome):
-            return
-    if required:
-        outcome.answers.setdefault(question, {"answer": "", "by": "you"})
+    found = _button(choices, known, question, "") if known else None
+    if found is not None:
+        return found
+    return None
 
 
-def _check(page, choices, answer, question, by, outcome) -> bool:
-    """Check the button whose label matches `answer`; record who answered."""
+def _button(choices, answer, question, by) -> Choice | None:
+    """The radio button whose label matches `answer`."""
     button = choose_option(choices, answer)
     if button is None:
-        return False
-    label = next(c["text"] for c in choices if c["value"] == button)
-    plan = FieldPlan(button, label, None, "filled", "radio", "true", label)
-    if not _try(page, plan, {}):
-        return False
-    if by:
-        outcome.answers[question] = {"answer": label, "by": by}
-    return True
-
-
-def _pick(picker, question: str, field: dict, profile: str) -> str | None:
-    """The local model's option for a drop-down, or None."""
-    options = [o.get("text", "") for o in field.get("options", [])
-               if str(o.get("value", "")).strip()]  # not the "Please choose" one
-    try:
-        return picker.pick(question, options, profile)
-    except LocalAIError as exc:
-        log.warning("%s", str(exc)[:200])
         return None
+    label = next(c["text"] for c in choices if c["value"] == button)
+    return Choice(FieldPlan(button, label, None, "filled", "radio", "true", label),
+                  question, label, by)
 
 
 def _try(page, plan, attachments) -> bool:
@@ -709,7 +752,7 @@ def run(config, conn, fingerprints: list[str] | None = None, *, send: bool | Non
     from playwright.sync_api import sync_playwright
 
     from . import applicant as applicant_mod
-    from . import db, language as language_mod, llm, localai
+    from . import db, language as language_mod, llm
     from .resume import load as load_resume
 
     opts = options(config)
@@ -742,11 +785,6 @@ def run(config, conn, fingerprints: list[str] | None = None, *, send: bool | Non
     except Exception as exc:
         log.warning("no model for open questions: %s", exc)
         backend = None
-    try:
-        picker = localai.from_settings(opts.local_model, opts.local_url)
-    except localai.LocalAIError as exc:
-        log.warning("no local model: %s", exc)
-        picker = None
 
     with sync_playwright() as p:
         context = open_browser(p, opts)
@@ -759,13 +797,13 @@ def run(config, conn, fingerprints: list[str] | None = None, *, send: bool | Non
                 language = (folder.shown_language(row["output_dir"])
                             or language_mod.of_posting(row))
                 resume_text = load_resume(config.resume_for(language)).full_text()[:6000] \
-                    if backend or picker else ""
+                    if backend else ""
                 page = context.new_page()
                 try:
                     outcome = apply_one(page, row, applicant, opts, backend=backend,
                                         resume_text=resume_text,
                                         given=db.apply_answers(row), send=send,
-                                        language=language, picker=picker)
+                                        language=language)
                 except Exception as exc:  # one broken form must not stop the rest
                     outcome = Outcome(NEEDS_YOU, [Issue("error", str(exc)[:200])])
                 finally:

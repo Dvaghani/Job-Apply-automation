@@ -254,6 +254,13 @@ def field_label(field: dict) -> str:
     )
 
 
+def files_for(attached, multiple: bool) -> list:
+    """The files one upload field gets: all of a kind if it takes several,
+    else the first (your documents are a list; a resume is one file)."""
+    files = list(attached) if isinstance(attached, (list, tuple)) else [attached]
+    return files if multiple else files[:1]
+
+
 def plan_field(field: dict, applicant: Applicant, attachments: dict) -> FieldPlan:
     """Decide what one field should get. No browser, no side effects."""
     label = field_label(field)
@@ -282,10 +289,11 @@ def plan_field(field: dict, applicant: Applicant, attachments: dict) -> FieldPla
         return plan("skipped", detail="self-identification — yours to answer")
 
     if field.get("type") == "file":
-        kind = key or "resume"
-        if kind not in attachments:
+        kind = field.get("jobpipe_kind") or key or "resume"
+        if not attachments.get(kind):
             return plan("unmatched", detail="no file to attach")
-        return plan("filled", "file", kind, Path(str(attachments[kind])).name)
+        files = files_for(attachments[kind], bool(field.get("multiple")))
+        return plan("filled", "file", kind, ", ".join(Path(str(f)).name for f in files))
 
     value = resolve_value(field, key, applicant)
     if not value:
@@ -346,7 +354,8 @@ def _apply(locator, plan: FieldPlan, attachments) -> None:
     told to check, and `fill` sets a value directly without pressing Enter.
     """
     if plan.how == "file":
-        locator.set_input_files(str(attachments[plan.value]))
+        multiple = bool(locator.evaluate("e => e.multiple"))
+        locator.set_input_files([str(f) for f in files_for(attachments[plan.value], multiple)])
     elif plan.how == "select":
         locator.select_option(plan.value)
     elif plan.how in {"check", "radio"}:
@@ -502,7 +511,8 @@ def run(
 
     url = apply_form_url(row["url"])
     output_dir = Path(row["output_dir"]) if row["output_dir"] else None
-    attachments = gather_attachments(output_dir, language) if output_dir else {}
+    attachments = applicant.with_documents(
+        gather_attachments(output_dir, language) if output_dir else {})
 
     with sync_playwright() as p:
         browser = launch_chromium(p, headless=headless)

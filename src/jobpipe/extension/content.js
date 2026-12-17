@@ -21,6 +21,15 @@
   const existing = document.getElementById(PANEL_ID);
   if (existing) existing.remove();
 
+  // This runs in every frame of the tab. The panel goes where the form is:
+  // in a frame that has fields, or in the page itself unless the page has
+  // no fields of its own and holds frames (the form is in one of them).
+  const isTop = window === window.top;
+  const fieldsHere = window.jobpipeExtractFields().length;
+  if (isTop ? (fieldsHere === 0 && document.querySelector("iframe")) : fieldsHere === 0) {
+    return;
+  }
+
   // --- the two invariants ------------------------------------------------
 
   const NEVER_WRITE = new Set([
@@ -62,10 +71,13 @@
     if (!writable(el)) return { ...action, action: "skipped", detail: "not writable" };
 
     if (action.how === "file") {
-      const got = await send({ type: "file", url: action.url });
-      if (got.error) return { ...action, action: "failed", detail: got.error };
+      const wanted = action.files || [{ url: action.url, filename: action.filename }];
       const transfer = new DataTransfer();
-      transfer.items.add(toFile(got.base64, got.contentType, action.filename));
+      for (const file of el.multiple ? wanted : wanted.slice(0, 1)) {
+        const got = await send({ type: "file", url: file.url });
+        if (got.error) return { ...action, action: "failed", detail: got.error };
+        transfer.items.add(toFile(got.base64, got.contentType, file.filename));
+      }
       el.files = transfer.files;
       el.dispatchEvent(new Event("change", { bubbles: true }));
       return action;
@@ -162,7 +174,17 @@
     status.className = "jp-status" + (kind ? " jp-" + kind : "");
   }
 
-  function render(actions, note) {
+  // An answer a model wrote is outlined, so you read it before you submit.
+  function markDrafted(action) {
+    const el = document.querySelector('[data-jobpipe-id="' + action.id + '"]');
+    if (!el) return;
+    const target = action.how === "radio" ? (el.closest("label") || el) : el;
+    target.style.outline = "2px solid #7c3aed";
+    target.style.outlineOffset = "2px";
+    target.title = "Written by AI with jobpipe: check it";
+  }
+
+  function render(actions, note, needs) {
     const mark = { filled: "+", skipped: "–", unmatched: "?", failed: "!" };
     logBox.innerHTML = "";
     if (note) {
@@ -171,11 +193,17 @@
       row.textContent = "! " + note;
       logBox.appendChild(row);
     }
+    (needs || []).forEach((q) => {
+      const row = document.createElement("div");
+      row.className = "jp-row jp-warn";
+      row.textContent = "You: " + q;
+      logBox.appendChild(row);
+    });
     actions.forEach((a) => {
       const row = document.createElement("div");
-      row.className = "jp-row jp-" + a.action;
-      row.textContent = (mark[a.action] || "?") + " " + a.label +
-        (a.detail ? "  " + a.detail : "");
+      row.className = "jp-row jp-" + a.action + (a.by === "ai" ? " jp-ai" : "");
+      row.textContent = (a.by === "ai" ? "AI " : (mark[a.action] || "?") + " ") +
+        (a.question || a.label) + (a.detail ? "  " + a.detail : "");
       logBox.appendChild(row);
     });
   }
@@ -217,7 +245,7 @@
         say("No form fields on this page.", "warn");
         return;
       }
-      say(`Asking jobpipe about ${fields.length} field(s)…`);
+      say(`Asking jobpipe about ${fields.length} field(s)… The AI can take a moment.`);
       const plan = await send({
         type: "plan",
         body: { job: jobSelect.value || null, url: location.href, fields },
@@ -226,12 +254,18 @@
 
       const applied = [];
       for (const action of plan.actions) {
-        applied.push(action.action === "filled" ? await applyOne(action) : action);
+        const done = action.action === "filled" ? await applyOne(action) : action;
+        if (done.action === "filled" && done.by === "ai") markDrafted(done);
+        applied.push(done);
       }
       const filled = applied.filter((a) => a.action === "filled").length;
-      say(`${filled} of ${applied.length} fields filled. Check them, then submit yourself.`,
-          "ok");
-      render(applied, plan.note);
+      const drafted = applied.filter((a) => a.action === "filled" && a.by === "ai").length;
+      const needs = plan.needs || [];
+      say(`${filled} field(s) filled` +
+          (drafted ? `, ${drafted} by AI (outlined in purple: check them)` : "") +
+          (needs.length ? `. ${needs.length} only you can answer.` : ".") +
+          " Then press Next or Submit yourself.", needs.length ? "warn" : "ok");
+      render(applied, plan.note, needs);
     } catch (e) {
       say(e.message, "warn");
     } finally {

@@ -10,9 +10,9 @@ import re
 
 # Fields we will fill from your applicant file.
 FILLABLE = {
-    "first_name", "last_name", "full_name", "preferred_name", "email", "phone",
-    "location", "address", "city", "linkedin", "github", "portfolio",
-    "current_company", "current_title", "resume", "cover_letter",
+    "first_name", "middle_name", "last_name", "full_name", "preferred_name", "email",
+    "phone", "location", "address", "postal_code", "city", "country", "linkedin", "github", "portfolio",
+    "current_company", "current_title", "resume", "cover_letter", "other_documents",
     "work_authorization", "sponsorship", "years_experience",
     "salary_expectation", "start_date", "how_heard", "pronouns",
 }
@@ -37,6 +37,9 @@ PATTERNS: list[tuple[str, str]] = [
      r"\bpass[\s_-]*word\b|\bpasswort\b|\bkennwort\b|\bpasscode\b"
      r"|\bpass[\s_-]*phrase\b"),
 
+    # Before first name: "2. Vorname" is a second first name, not yours twice.
+    ("middle_name", r"\bmiddle[\s_-]*names?\b|\b(2|zweiter|weitere)[\s_-]*vornamen?\b"
+                    r"|\bsecond[\s_-]*(first[\s_-]*)?name\b|\bother[\s_-]*names?\b"),
     ("first_name", r"\bfirst[\s_-]*name\b|\bgiven[\s_-]*name\b|\bfname\b|\bforename\b"
                    r"|\bvorname\b"),
     ("last_name", r"\blast[\s_-]*name\b|\bsurname\b|\bfamily[\s_-]*name\b|\blname\b"
@@ -50,8 +53,14 @@ PATTERNS: list[tuple[str, str]] = [
     ("github", r"\bgit[\s_-]?hub\b"),
     ("portfolio", r"\bportfolio\b|\bpersonal[\s_-]*(web)?site\b|\bwebsite\b|\bweb[\s_-]*site\b"),
 
-    ("cover_letter", r"\bcover[\s_-]*letter\b"),
-    ("resume", r"\bresum\w*\b|\bcv\b|\bc\.v\.\b"),
+    ("cover_letter", r"\bcover[\s_-]*letter\b|\b(an|motivations|begleit)schreiben\b"),
+    ("resume", r"\bresum\w*\b|\bcv\b|\bc\.v\.\b|\blebenslauf\b"),
+    # Your own documents: references, certificates, "anything else".
+    ("other_documents",
+     r"\b(arbeits|abschluss|schul|hochschul)?zeugniss?e?\b|\bzertifikate?\b|\bnachweise\b"
+     r"|\b(weitere|sonstige|zusätzliche|zus tzliche)[\s_-]*(dokumente|unterlagen|anlagen|dateien)\b"
+     r"|\banlagen\b|\banh(ä|a|ae| )nge\b|\b(other|additional|supporting|further)[\s_-]*(documents?|files?|attachments?)\b"
+     r"|\bcertificates?\b|\btranscripts?\b|\breference[\s_-]*letters?\b"),
 
     # Sponsorship first: "require sponsorship to work" also contains "work".
     ("sponsorship", r"\bsponsor\w*\b|\bvisa[\s_-]*support\b"),
@@ -118,7 +127,7 @@ def classify(
         # overwhelmingly common case, so fall through to patterns and
         # default to resume only if nothing matches.
         matched = _match(" ".join([label, aria_label, name, placeholder]))
-        return matched if matched in {"resume", "cover_letter"} else "resume"
+        return matched if matched in {"resume", "cover_letter", "other_documents"} else "resume"
 
     for candidate in (label, aria_label, placeholder, name):
         if not candidate:

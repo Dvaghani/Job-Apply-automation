@@ -100,7 +100,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
 
 def connect(db_path: str | Path, *, init: bool = True) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path))
+    # Waits up to 30 s for another process's write (Tailor and Apply can run
+    # side by side) instead of failing at once with "database is locked".
+    conn = sqlite3.connect(str(db_path), timeout=30)
     conn.row_factory = sqlite3.Row
     if init:
         conn.execute("PRAGMA journal_mode=WAL")

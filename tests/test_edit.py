@@ -72,7 +72,8 @@ def job(tmp_path, monkeypatch):
     conn.commit()
     running = SimpleNamespace(task=None)
     app = web.create_app(
-        config, runner=SimpleNamespace(current=lambda: running.task), token="t")
+        config, runner=SimpleNamespace(current=lambda lane=None: running.task,
+        running_tasks=lambda: [t for t in [running.task] if t]), token="t")
 
     def tex(language="de"):
         """The body of the resume's LaTeX."""
@@ -509,3 +510,15 @@ def test_your_details_are_saved_from_settings(job, bank):
     assert "# mine" in text and "notice period" in text  # the rest is kept
     assert job.client.post("/api/applicant/details",
                            json={"details": {"city": 3}}).status_code == 400
+
+
+def test_a_saved_no_reads_back_as_no(tmp_path):
+    from jobpipe.applicant import load, remember, save_details
+
+    path = tmp_path / "applicant.yaml"
+    remember(path, {"Führerschein": "Nein", "driving licen": "No", "Relocate?": "yes"})
+    save_details(path, {"phone": "0049 371 000", "postal_code": "01067"})
+    me = load(path)
+    assert me.answer_for("Do you have a driving licence?") == "No"
+    assert me.answer_for("Relocate?") == "yes"
+    assert me.fields == {"phone": "0049 371 000", "postal_code": "01067"}
